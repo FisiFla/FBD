@@ -40,8 +40,9 @@ FBD calls undocumented macOS APIs. The rules (ARCHITECTURE.md, "Layering"):
 ## Pull requests
 
 - One logical change per PR; keep diffs small and match the surrounding style.
-- Code changes need tests (or a note in the PR body: `[x] no tests needed
-  because: <reason>`); the `test-required` check enforces this for `Sources/`.
+- Pair code changes under `Sources/` with tests or updates to `scripts/ui-smoke.sh`.
+  For an exception, include `[x] no tests needed because: <reason>` on one line
+  in the PR body and replace `<reason>` with your explanation.
 - Say what you verified and on what (macOS version, hardware). DDC and
   virtual-display changes in particular should state whether they ran on a
   real external display.

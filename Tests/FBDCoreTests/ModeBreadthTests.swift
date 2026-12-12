@@ -191,8 +191,7 @@ final class ModeBreadthTests: XCTestCase {
     // MARK: - Mixed modes
 
     func testStandardDropsMixedHiDPIModes() {
-        // HiDPI but pixelsWide is 2560, not 2×1920 — a fractional "more space"
-        // scale.
+        // The default alwaysShowHiDPI does not rescue fractional scaling (2560 vs 2×1920).
         let mode = makeMode(
             number: 1, width: 1920, height: 1080,
             pixelsWide: 2560, pixelsHigh: 1440, hiDPI: true
@@ -208,16 +207,6 @@ final class ModeBreadthTests: XCTestCase {
         var options = ModeFilterOptions.standard
         options.showMixedModes = true
         XCTAssertEqual(ids(ModeFavourites.filter([mode], options: options, nativeAspect: nil)), [1])
-    }
-
-    func testAlwaysShowHiDPIDoesNotOverrideTheMixedRule() {
-        let mode = makeMode(
-            number: 1, width: 1920, height: 1080,
-            pixelsWide: 2560, pixelsHigh: 1440, hiDPI: true
-        )
-        // alwaysShowHiDPI is on by default; the mixed rule is about shape, so
-        // the mode is still hidden.
-        XCTAssertTrue(ModeFavourites.filter([mode], options: .standard, nativeAspect: nil).isEmpty)
     }
 
     func testIsMixedDetectsFractionalHiDPIOnly() {
