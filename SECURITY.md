@@ -36,9 +36,10 @@ team.
   rule added with `fbdcli automation add`, or edited outside the app, is listed
   as "Not approved" and does not run until you approve it. There is no
   fallback: without the key, or with a seal that does not verify, nothing runs.
-- Automation scripts: `FBD_DISPLAY_NAME` comes from the monitor's EDID and is
-  untrusted; it is restricted to letters, digits, space and `- _ . ( )` before
-  being exported to shell rules.
+- Automation scripts: `FBD_DISPLAY_NAME` and `FBD_DISPLAY_IDENTITY` are
+  sanitised to ASCII letters, digits, space and `- _ . ( )` before being
+  exported to shell rules. URL automation rules are restricted to `http`,
+  `https`, and `shortcuts` URLs passed after `--` to `/usr/bin/open`.
 - Unsigned builds are identified by their code hash, so an updated binary is a
   *different* client to the Keychain: the token item's access control list
   prompts again after every update. The read happens off the main thread, so
@@ -46,9 +47,12 @@ team.
   fails with 401 until it is answered. FBD does not widen the item's ACL to
   avoid the prompt — a signed build ([#6](https://github.com/FisiFla/FBD/issues/6))
   keeps the grant across updates instead.
-- Network TV control (LG webOS, Sony Bravia, Roku) speaks those devices'
-  plaintext LAN protocols (`ws://`, `http://`). Pairing keys and commands are
-  readable by anyone on the same network; use it on networks you trust.
+- Network TV/AVR control (LG webOS, Samsung Tizen, Philips jointSPACE,
+  Yamaha AVR) speaks those devices' plaintext LAN protocols (`ws://`,
+  `http://`). Pairing keys and commands are readable by anyone on the same
+  network; use it on networks you trust. Host validation rejects loopback,
+  unspecified, and link-local metadata addresses (`127.0.0.0/8`, `::1`,
+  `0.0.0.0`, `169.254.169.254`, `localhost`).
 - `fbd://` URLs are logged without their query, which carries the token.
 - Secrets: never commit `.env` files or tokens; the repo gitignores them.
 - Private-API usage: every private symbol is a forward-compatibility risk —

@@ -63,9 +63,18 @@ enum AutomationSeal {
     /// Blocks while the Keychain asks the user for access, so event-driven
     /// callers stay off the main actor.
     static func key(store: SecretStore, create: Bool) -> Data? {
-        if let stored = store.read(account: account),
-           let key = Data(base64Encoded: stored), key.count == 32 {
-            return key
+        switch store.readResult(account: account) {
+        case .found(let stored):
+            if let key = Data(base64Encoded: stored), key.count == 32 {
+                return key
+            }
+            // Corrupt/unexpected value already present: do not silently overwrite.
+            return nil
+        case .unavailable:
+            // Keychain locked or ACL denied: fail closed and never overwrite an existing key.
+            return nil
+        case .notFound:
+            break
         }
         guard create else { return nil }
         var bytes = [UInt8](repeating: 0, count: 32)

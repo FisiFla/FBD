@@ -21,7 +21,11 @@ public enum HTTPRequestBuilder {
         urlRequest.httpMethod = method
         urlRequest.timeoutInterval = timeout
         if let body {
-            urlRequest.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            guard JSONSerialization.isValidJSONObject(body),
+                  let encoded = try? JSONSerialization.data(withJSONObject: body) else {
+                return nil
+            }
+            urlRequest.httpBody = encoded
             urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         // Signed, never the token itself: the port comes from UserDefaults, so

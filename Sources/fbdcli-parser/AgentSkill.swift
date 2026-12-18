@@ -129,8 +129,9 @@ public enum AgentSkill {
           (`TOKEN=$(fbdcli auth-token --reveal)`).
         - Never paste it into a chat, a log, a commit, a bug report or your own
           transcript, and never echo it back.
-        - `fbdcli` sends the token itself, so you never need to read the token
-          to use the CLI.
+        - `fbdcli` signs each HTTP request with `X-FBD-Signature` (keyed by the
+          token from Keychain) rather than sending the token on the wire, so you
+          never need to read the token to use the CLI.
 
         ## Writes: read back, never retry blindly
 

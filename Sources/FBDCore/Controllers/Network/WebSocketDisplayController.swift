@@ -62,10 +62,8 @@ public class WebSocketDisplayController {
                 return
             }
             self.initCompletion = completion
-            // The URL is built purely to validate host+port; the connection is
-            // configured from `params` below, so test it rather than binding it.
-            guard let port = NWEndpoint.Port(rawValue: port),
-                  self.makeURL(host: host, port: port.rawValue) != nil else {
+            guard let nwPort = NWEndpoint.Port(rawValue: port),
+                  let url = self.makeURL(host: host, port: nwPort.rawValue) else {
                 self.failInit("invalid host or port")
                 return
             }
@@ -73,18 +71,14 @@ public class WebSocketDisplayController {
             let params = NWParameters.tcp
             let wsOptions = NWProtocolWebSocket.Options()
             wsOptions.autoReplyPing = true
-            params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
-            // NWParameters.ws already carries a WebSocket options object —
-            // configure it instead of stacking a second WebSocket protocol.
-            if let existing = params.defaultProtocolStack.applicationProtocols.first
-                as? NWProtocolWebSocket.Options {
-                existing.autoReplyPing = true
-                if let subprotocol = self.wsSubprotocol {
-                    existing.setSubprotocols([subprotocol])
-                }
+            if let subprotocol = self.wsSubprotocol {
+                wsOptions.setSubprotocols([subprotocol])
             }
+            params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
-            let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: params)
+            // Connect via `.url(url)` so protocol-specific paths and query parameters
+            // (e.g. Tizen's `/api/v2/channels/samsung.remote.control?name=...`) are sent.
+            let connection = NWConnection(to: .url(url), using: params)
             self.connection = connection
             connection.stateUpdateHandler = { [weak self] state in
                 self?.handleState(state)
@@ -106,7 +100,7 @@ public class WebSocketDisplayController {
 
     /// Hook: build the protocol-specific endpoint URL.
     func makeURL(host: String, port: UInt16) -> URL? {
-        URL(string: "ws://\(NetworkHost.bracketed(host)):\(port)")
+        NetworkHost.buildURL(scheme: "ws", host: host, port: Int(port))
     }
 
     // MARK: - Sending

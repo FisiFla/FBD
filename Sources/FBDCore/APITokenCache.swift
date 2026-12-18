@@ -17,6 +17,8 @@ import Foundation
 public final class APITokenCache: @unchecked Sendable {
     private let lock = NSLock()
     private var cached: String?
+    private var isWarming = false
+    private var lastInvalidation: Date = .distantPast
     private let read: () -> String
 
     /// - Parameter read: how the token is fetched. The default reads the
@@ -26,12 +28,32 @@ public final class APITokenCache: @unchecked Sendable {
     }
 
     /// The token if it has already been resolved — never touches the Keychain,
-    /// so it is safe to call from the main actor. `nil` means "not resolved
-    /// yet": a caller that cannot wait must fail closed.
+    /// so it is safe to call from the main actor or a non-blocking HTTP handler.
+    /// `nil` means "not resolved yet": a caller that cannot wait must fail closed.
     public func peek() -> String? {
         lock.lock()
         defer { lock.unlock() }
         return cached
+    }
+
+    /// Kick off at most one background `resolve()` if the cache is empty so
+    /// callers can fail closed with 401 immediately while a Keychain prompt is
+    /// waiting for the user without blocking the HTTP server queue.
+    public func warmInBackground() {
+        lock.lock()
+        if cached != nil || isWarming {
+            lock.unlock()
+            return
+        }
+        isWarming = true
+        lock.unlock()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            _ = self.resolve()
+            self.lock.lock()
+            self.isWarming = false
+            self.lock.unlock()
+        }
     }
 
     /// The token, resolving it on a miss.
@@ -57,6 +79,18 @@ public final class APITokenCache: @unchecked Sendable {
     public func invalidate() {
         lock.lock()
         cached = nil
+        lastInvalidation = Date()
         lock.unlock()
+    }
+
+    /// Rate-limited invalidation for 401 responses: prevents an unauthenticated
+    /// local client from triggering repeated Keychain IPC/prompts on every bad
+    /// request while still picking up genuine token rotations.
+    public func invalidateIfAllowed(minInterval: TimeInterval = 30, now: Date = Date()) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard now.timeIntervalSince(lastInvalidation) >= minInterval else { return }
+        cached = nil
+        lastInvalidation = now
     }
 }

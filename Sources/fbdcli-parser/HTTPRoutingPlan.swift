@@ -76,13 +76,25 @@ public enum HTTPRoutingPlanBuilder {
     /// after the command word (same shape `HTTPRouting.route` receives).
     /// `.failure(message)` means invalid arguments; the message is the CLI's
     /// usage text.
+    /// Validate a display ID segment before placing it into `/api/displays/<id>`
+    /// so untrusted CLI arguments cannot inject extra path segments (`1/controls`).
+    private static func validatedDisplayID(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        if raw.hasPrefix("0x") || raw.hasPrefix("0X") {
+            guard UInt32(raw.dropFirst(2), radix: 16) != nil else { return nil }
+            return raw
+        }
+        guard UInt32(raw) != nil else { return nil }
+        return raw
+    }
+
     public static func plan(for command: Command, args: [String]) -> Result<HTTPRoutingPlan, HTTPRoutingError> {
         switch command {
         case .list:
             return .success(HTTPRoutingPlan(method: "GET", path: "/api/displays", payload: nil))
 
         case .info, .caps, .modes:
-            guard let id = args.first else {
+            guard let id = validatedDisplayID(args.first) else {
                 return .failure(HTTPRoutingError(message: "fbdcli: \(command.rawValue): display id required"))
             }
             let path = "/api/displays/\(id)"
@@ -90,7 +102,7 @@ public enum HTTPRoutingPlanBuilder {
             return .success(HTTPRoutingPlan(method: "GET", path: path + suffix, payload: nil))
 
         case .brightness, .contrast, .volume:
-            guard let id = args.first else {
+            guard let id = validatedDisplayID(args.first) else {
                 return .failure(HTTPRoutingError(message: "fbdcli: \(command.rawValue): display id required"))
             }
             guard args.count >= 2 else {
@@ -101,7 +113,7 @@ public enum HTTPRoutingPlanBuilder {
                     : "/api/displays/\(id)/controls"
                 return .success(HTTPRoutingPlan(method: "GET", path: path, payload: nil))
             }
-            guard let value = Double(args[1]), (0...100).contains(value) else {
+            guard let value = Double(args[1]), value.isFinite, (0...100).contains(value) else {
                 return .failure(HTTPRoutingError(message: "fbdcli: \(command.rawValue): expected 0-100"))
             }
             return .success(HTTPRoutingPlan(
@@ -111,7 +123,7 @@ public enum HTTPRoutingPlanBuilder {
             ))
 
         case .mute:
-            guard let id = args.first else {
+            guard let id = validatedDisplayID(args.first) else {
                 return .failure(HTTPRoutingError(message: "fbdcli: mute: display id required"))
             }
             guard args.count >= 2 else {
@@ -131,7 +143,7 @@ public enum HTTPRoutingPlanBuilder {
             ))
 
         case .input:
-            guard let id = args.first else {
+            guard let id = validatedDisplayID(args.first) else {
                 return .failure(HTTPRoutingError(message: "fbdcli: input: display id required"))
             }
             guard args.count >= 2 else {
@@ -147,22 +159,26 @@ public enum HTTPRoutingPlanBuilder {
             ))
 
         case .setMode:
-            guard let id = args.first, args.count >= 2 else {
+            guard let id = validatedDisplayID(args.first), args.count >= 2 else {
                 return .failure(HTTPRoutingError(message: "fbdcli: set-mode: expected <id> <W>x<H>[@<hz>]"))
             }
             let spec = args[1]
-            let parts = spec.lowercased().split(separator: "@")
+            let parts = spec.lowercased().split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
             let dims = parts[0].split(separator: "x")
-            guard dims.count == 2, let width = Int(dims[0]), let height = Int(dims[1]) else {
+            guard dims.count == 2, let width = Int(dims[0]), width > 0, let height = Int(dims[1]), height > 0 else {
                 return .failure(HTTPRoutingError(message: "fbdcli: set-mode: expected <W>x<H>[@<hz>] (got '\(spec)')"))
             }
-            let hz = parts.count > 1 ? Double(parts[1]) : nil
             var payload: [String: Any] = ["width": width, "height": height]
-            if let hz { payload["hz"] = hz }
+            if parts.count > 1 {
+                guard let parsed = Double(parts[1]), parsed.isFinite, parsed > 0 else {
+                    return .failure(HTTPRoutingError(message: "fbdcli: set-mode: hz must be a positive number (got '\(parts[1])')"))
+                }
+                payload["hz"] = parsed
+            }
             return .success(HTTPRoutingPlan(method: "POST", path: "/api/displays/\(id)/mode", payload: payload))
 
         case .xdr:
-            guard let id = args.first else {
+            guard let id = validatedDisplayID(args.first) else {
                 return .failure(HTTPRoutingError(message: "fbdcli: xdr: display id required"))
             }
             guard args.count >= 2 else {
@@ -177,7 +193,7 @@ public enum HTTPRoutingPlanBuilder {
             return .success(HTTPRoutingPlan(method: "POST", path: "/api/displays/\(id)/xdr", payload: ["nits": nits]))
 
         case .rotate:
-            guard let id = args.first else {
+            guard let id = validatedDisplayID(args.first) else {
                 return .failure(HTTPRoutingError(message: "fbdcli: rotate: display id required"))
             }
             guard args.count >= 2, let degrees = Int(args[1]), [0, 90, 180, 270].contains(degrees) else {
@@ -186,7 +202,7 @@ public enum HTTPRoutingPlanBuilder {
             return .success(HTTPRoutingPlan(method: "POST", path: "/api/displays/\(id)/rotate", payload: ["degrees": degrees]))
 
         case .filter:
-            guard let id = args.first else {
+            guard let id = validatedDisplayID(args.first) else {
                 return .failure(HTTPRoutingError(message: "fbdcli: filter: display id required"))
             }
             let filterArgs = Array(args.dropFirst())
@@ -224,7 +240,7 @@ public enum HTTPRoutingPlanBuilder {
                 // runtime failure instead of a message naming the bad argument.
                 let hz: Double
                 if parts.count > 1 {
-                    guard let parsed = Double(parts[1]) else {
+                    guard let parsed = Double(parts[1]), parsed.isFinite, parsed > 0 else {
                         return .failure(HTTPRoutingError(message: "fbdcli: virtual create: hz must be a number (got '\(parts[1])')"))
                     }
                     hz = parsed

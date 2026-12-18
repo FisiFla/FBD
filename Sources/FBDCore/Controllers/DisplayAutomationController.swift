@@ -106,27 +106,70 @@ public final class ProcessAutomationExecutor: AutomationExecuting {
         } catch {
             return (-1, "failed to launch \(invocation.executable): \(error.localizedDescription)", false)
         }
+        // Close parent's copy of the write end so EOF arrives once child exits.
+        try? pipe.fileHandleForWriting.close()
 
-        // SIGTERM at the deadline, SIGKILL two seconds later if it is still up.
+        // Bounded incremental drain on a helper queue: keeps at most
+        // `maxOutputBytes` in memory and cannot hang forever if a backgrounded
+        // grandchild inherits the pipe write descriptor after timeout.
+        let readLock = NSLock()
+        var captured = Data()
+        var wasTruncated = false
+        let drainDone = DispatchSemaphore(value: 0)
+        let reader = pipe.fileHandleForReading
+        let readFD = reader.fileDescriptor
+
+        DispatchQueue.global(qos: .utility).async {
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let n = Darwin.read(readFD, &chunk, chunk.count)
+                if n <= 0 { break }
+                readLock.lock()
+                if captured.count < Self.maxOutputBytes {
+                    let take = min(n, Self.maxOutputBytes - captured.count)
+                    captured.append(contentsOf: chunk[0..<take])
+                    if take < n { wasTruncated = true }
+                } else {
+                    wasTruncated = true
+                }
+                readLock.unlock()
+            }
+            drainDone.signal()
+        }
+
+        let exitDone = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            exitDone.signal()
+        }
+
         let timedOutFlag = Flag()
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-            guard process.isRunning else { return }
+        if exitDone.wait(timeout: .now() + timeout) == .timedOut {
             timedOutFlag.set()
-            process.terminate()
-            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            if process.isRunning {
+                process.terminate()
+            }
+            if exitDone.wait(timeout: .now() + 2) == .timedOut, process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                _ = exitDone.wait(timeout: .now() + 1)
             }
         }
 
-        // Drain BEFORE waiting: a child that fills the pipe buffer would
-        // otherwise deadlock against a parent that is waiting for it to exit.
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        // Wait briefly for buffered pipe data; close reader if a grandchild is
+        // still holding the pipe open so the serial automation queue never hangs.
+        if drainDone.wait(timeout: .now() + 0.5) == .timedOut {
+            try? reader.close()
+            _ = drainDone.wait(timeout: .now() + 0.5)
+        } else {
+            try? reader.close()
+        }
 
-        let truncated = data.count > Self.maxOutputBytes ? data.prefix(Self.maxOutputBytes) : data
-        var output = String(decoding: truncated, as: UTF8.self)
-        if data.count > Self.maxOutputBytes { output += "\n… (output truncated)" }
-        return (process.terminationStatus, output, timedOutFlag.isSet)
+        readLock.lock()
+        var output = String(decoding: captured, as: UTF8.self)
+        let truncated = wasTruncated
+        readLock.unlock()
+        if truncated { output += "\n… (output truncated)" }
+        let exitCode: Int32 = process.isRunning ? -1 : process.terminationStatus
+        return (exitCode, output, timedOutFlag.isSet)
     }
 }
 
@@ -225,7 +268,13 @@ public final class DisplayAutomationController {
         )
         rules.append(rule)
         Settings.saveAutomationRules(rules)
-        if approvesOwnRules { approve(ruleID: rule.id) }
+        if approvesOwnRules {
+            if sealKey != nil {
+                approve(ruleID: rule.id)
+            } else {
+                approveAsync(ruleID: rule.id) { _ in }
+            }
+        }
         if rule.kind == .notification, UserNotificationDeliverer.isAvailable {
             // Ask the moment one is configured rather than at launch, so the prompt
             // arrives when its reason is on screen. Guarded, because the CLI shares
@@ -302,7 +351,75 @@ public final class DisplayAutomationController {
         return true
     }
 
+    /// Approve a rule off the main actor so a Keychain ACL prompt never
+    /// freezes the Settings window.
+    public func approveAsync(ruleID: UUID, completion: @escaping @MainActor (Bool) -> Void) {
+        guard let rule = rule(withID: ruleID) else {
+            completion(false)
+            return
+        }
+        if let key = sealKey {
+            var seals = Settings.loadAutomationSeals()
+            seals[ruleID.uuidString] = AutomationSeal.seal(rule, key: key)
+            Settings.saveAutomationSeals(seals)
+            completion(true)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let key = AutomationSeal.key(store: Settings.secretStore, create: true)
+            Task { @MainActor in
+                guard let self, let key, let latest = self.rule(withID: ruleID) else {
+                    completion(false)
+                    return
+                }
+                self.sealKey = key
+                var seals = Settings.loadAutomationSeals()
+                seals[ruleID.uuidString] = AutomationSeal.seal(latest, key: key)
+                Settings.saveAutomationSeals(seals)
+                completion(true)
+            }
+        }
+    }
+
     // MARK: - Manual run
+
+    /// Run one rule off the main actor on the serial automation queue and
+    /// deliver the record back on `@MainActor`. Used by the Settings UI so
+    /// slow scripts never freeze the app.
+    public func runAsynchronously(
+        _ rule: AutomationRule,
+        completion: @escaping @MainActor (AutomationRunRecord) -> Void
+    ) {
+        let environment = AutomationCommand.environment(
+            event: rule.event,
+            displayIdentityKey: rule.displayIdentityKey.isEmpty ? nil : rule.displayIdentityKey
+        )
+        let effect = AutomationCommand.effect(
+            kind: rule.kind,
+            payload: rule.payload,
+            environment: environment
+        )
+        let executor = self.executor
+        let notifier = self.notifier
+        let timeout = limits.timeout
+        let ruleID = rule.id
+        let event = rule.event
+        queue.async { [weak self] in
+            let outcome = effect.perform(executor: executor, notifier: notifier, timeout: timeout)
+            let record = AutomationRunRecord(
+                ruleID: ruleID,
+                event: event,
+                date: Date(),
+                exitCode: outcome.exitCode,
+                output: outcome.output,
+                timedOut: outcome.timedOut
+            )
+            Task { @MainActor in
+                self?.appendRun(record)
+                completion(record)
+            }
+        }
+    }
 
     /// Run one rule now, synchronously, bypassing the rate limit — the "test
     /// this rule" path, and the only way to exercise a rule without waiting for

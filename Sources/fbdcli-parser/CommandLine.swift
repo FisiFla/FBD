@@ -157,7 +157,10 @@ public enum TVCommandValidation {
         guard let brand = TVCommand.Brand(rawValue: args[0].lowercased()) else {
             return .failure(Failure("unknown brand '\(args[0])' (expected lg, samsung, philips, or yamaha)"))
         }
-        let host = args[1]
+        let host = args[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidTVHost(host) else {
+            return .failure(Failure("invalid host '\(args[1])' (expected a hostname or LAN IP without scheme, port, or path)"))
+        }
         var actionWord = "power"
         var value = ""
         if args.count >= 3 {
@@ -180,6 +183,20 @@ public enum TVCommandValidation {
         default:
             return .failure(Failure("unknown action '\(actionWord)' (expected volume, power, or input)"))
         }
+    }
+
+    private static func isValidTVHost(_ host: String) -> Bool {
+        guard !host.isEmpty, host.count <= 253 else { return false }
+        guard !host.contains("://") else { return false }
+        guard host.rangeOfCharacter(from: CharacterSet(charactersIn: "/@#?\\ \t\n\r")) == nil else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.:-_[]")
+        guard host.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return false }
+        guard !host.hasPrefix("."), !host.hasPrefix("-"), !host.hasSuffix(".") else { return false }
+        let lower = host.lowercased()
+        if lower == "localhost" || lower.hasSuffix(".localhost") || lower == "127.0.0.1" || lower == "::1" || lower == "[::1]" {
+            return false
+        }
+        return true
     }
 }
 
@@ -225,7 +242,7 @@ public struct ModeSpec: Equatable {
         let parts = spec.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
         let hz: Double?
         if parts.count > 1 {
-            guard let parsed = Double(parts[1]), parsed > 0 else { return nil }
+            guard let parsed = Double(parts[1]), parsed.isFinite, parsed > 0 else { return nil }
             hz = parsed
         } else {
             hz = nil
@@ -284,7 +301,7 @@ public enum VideoFilterArgs {
         }
         var values = [1.0, 1.0, 1.0]
         for (index, string) in args.enumerated() {
-            guard let value = Double(string), value >= 0 else {
+            guard let value = Double(string), value.isFinite, value >= 0 else {
                 return .failure(TVCommandValidation.Failure("filter values must be non-negative numbers (got '\(string)')"))
             }
             values[index] = value

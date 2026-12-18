@@ -55,19 +55,31 @@ public final class TizenController: WebSocketDisplayController {
     /// where `token` is the auth token to persist (nil if the TV issued none).
     public override func connect(host: String, port: UInt16 = 8002,
                                  completion: @escaping (Bool, String?) -> Void) {
-        registrationSent = false
-        registered = false
-        currentToken = authToken ?? ""
+        let initialToken = authToken ?? ""
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.registrationSent = false
+            self.registered = false
+            self.currentToken = initialToken
+        }
         super.connect(host: host, port: port, completion: completion)
     }
 
-    override func makeURL(host: String, port: UInt16) -> URL? {
-        guard let name = Data("FBD".utf8).base64EncodedString()
-            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
-            return nil
+    override func didStartConnection() {
+        armStepTimer { [weak self] in
+            self?.finishConnect(false, "handshake timed out")
         }
-        return URL(string: "ws://\(NetworkHost.bracketed(host)):\(port)"
-            + "/api/v2/channels/samsung.remote.control?name=\(name)")
+    }
+
+    override func makeURL(host: String, port: UInt16) -> URL? {
+        let encodedName = Data("FBD".utf8).base64EncodedString()
+        return NetworkHost.buildURL(
+            scheme: "ws",
+            host: host,
+            port: Int(port),
+            path: "/api/v2/channels/samsung.remote.control",
+            queryItems: [URLQueryItem(name: "name", value: encodedName)]
+        )
     }
 
     // MARK: - Connection teardown hooks (Tizen tracks `registered` + pairing timer)
@@ -190,6 +202,17 @@ public final class TizenController: WebSocketDisplayController {
                 registrationSent = true
                 log.info("channel connected; registering")
                 sendRegistration()
+                // Some firmware sends no reply for a valid token; treat silence after
+                // stepTimeout as authorized if we already supplied a token, otherwise time out.
+                armStepTimer { [weak self] in
+                    guard let self, self.initCompletion != nil else { return }
+                    if !self.currentToken.isEmpty {
+                        self.registered = true
+                        self.finishConnect(true, self.currentToken)
+                    } else {
+                        self.finishConnect(false, "registration timed out")
+                    }
+                }
             }
         case "ms.channel.unauthorized":
             handleUnauthorized(object)

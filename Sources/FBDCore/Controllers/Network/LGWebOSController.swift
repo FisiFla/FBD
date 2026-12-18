@@ -36,7 +36,9 @@ public final class LGWebOSController: WebSocketDisplayController {
     /// it back on the next `connect` call so pairing is not requested again.
     public func connect(host: String, port: UInt16 = 3000, clientKey: String?,
                         completion: @escaping (Bool, String?) -> Void) {
-        self.clientKey = clientKey
+        queue.async { [weak self] in
+            self?.clientKey = clientKey
+        }
         super.connect(host: host, port: port, completion: completion)
     }
 
@@ -195,7 +197,14 @@ public final class LGWebOSController: WebSocketDisplayController {
             return
         }
         if let callback = pending.removeValue(forKey: id) {
-            callback(true, object)
+            let type = object["type"] as? String
+            let payload = object["payload"] as? [String: Any]
+            let returnValue = payload?["returnValue"] as? Bool
+            let ok = type != "error" && (returnValue ?? true)
+            if !ok {
+                log.warning("TV rejected request \(id): \(type ?? "error")")
+            }
+            callback(ok, object)
         }
     }
 }

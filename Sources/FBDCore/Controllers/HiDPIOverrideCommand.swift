@@ -85,9 +85,27 @@ public enum HiDPIOverrideCommand {
         """
     }
 
-    /// The shell script that removes a ladder.
-    public static func remove(path: String) -> String {
+    /// The shell script that removes a ladder, derived strictly from numeric
+    /// display identifiers so no free text can ever reach the privileged shell.
+    public static func remove(vendor: UInt32, product: UInt32, serial: UInt32) -> String {
+        let path = overridePath(vendor: vendor, product: product, serial: serial)
+        return """
+        set -eu
+        /bin/rm -f '\(path)'
         """
+    }
+
+    /// The shell script that removes a ladder at `path`. Refuses any path
+    /// outside FBD's override roots or containing shell-unsafe characters.
+    public static func remove(path: String) -> String {
+        let allowedRoots = [overrideRoot + "/", modelOverrideRoot + "/"]
+        let safeChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./")
+        guard allowedRoots.contains(where: { path.hasPrefix($0) }),
+              !path.contains(".."),
+              path.unicodeScalars.allSatisfy({ safeChars.contains($0) }) else {
+            return "set -eu\n/usr/bin/false"
+        }
+        return """
         set -eu
         /bin/rm -f '\(path)'
         """
@@ -129,8 +147,11 @@ public enum HiDPIOverrideCommand {
     /// A backslash first, then a quote: that order matters — escaping the
     /// quotes first would double the backslashes it just introduced.
     public static func appleScriptLiteral(_ value: String) -> String {
-        var escaped = value.replacingOccurrences(of: "\\", with: "\\\\")
+        var escaped = value.replacingOccurrences(of: "\0", with: "")
+        escaped = escaped.replacingOccurrences(of: "\\", with: "\\\\")
         escaped = escaped.replacingOccurrences(of: "\"", with: "\\\"")
+        escaped = escaped.replacingOccurrences(of: "\r", with: "\\r")
+        escaped = escaped.replacingOccurrences(of: "\t", with: "\\t")
         return escaped
     }
 
