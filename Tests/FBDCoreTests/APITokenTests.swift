@@ -36,15 +36,37 @@ final class APITokenTests: XCTestCase {
 
     func testSignatureFutureSkewIsTightlyBounded() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let futureTs = String(Int64(now.timeIntervalSince1970) + 10)
-        let futureSig = APIToken.sign(method: "GET", path: "/api/displays", body: nil, timestamp: futureTs, token: "s3cret")
-        XCTAssertFalse(APIToken.signatureMatches(
-            signature: futureSig,
-            timestamp: futureTs,
+        let smallFuture = now.addingTimeInterval(1)
+        let smallFutureSig = APIToken.signature(
+            token: "s3cret",
             method: "GET",
             path: "/api/displays",
             body: nil,
-            expectedToken: "s3cret",
+            now: smallFuture
+        )
+        XCTAssertTrue(APIToken.signatureMatches(
+            smallFutureSig,
+            "s3cret",
+            method: "GET",
+            path: "/api/displays",
+            body: nil,
+            now: now
+        ))
+
+        let farFuture = now.addingTimeInterval(10)
+        let farFutureSig = APIToken.signature(
+            token: "s3cret",
+            method: "GET",
+            path: "/api/displays",
+            body: nil,
+            now: farFuture
+        )
+        XCTAssertFalse(APIToken.signatureMatches(
+            farFutureSig,
+            "s3cret",
+            method: "GET",
+            path: "/api/displays",
+            body: nil,
             now: now
         ))
     }

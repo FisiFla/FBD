@@ -120,7 +120,7 @@ final class LocalizationTests: XCTestCase {
         var source = ""
         for module in Self.sourceModules {
             let root = packageRoot.appendingPathComponent(module)
-            for file in try FileManager.default.subpaths(atPath: root.path) ?? [] {
+            for file in FileManager.default.subpaths(atPath: root.path) ?? [] {
                 guard file.hasSuffix(".swift") else { continue }
                 source += (try? String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)) ?? ""
             }
@@ -167,7 +167,7 @@ final class LocalizationTests: XCTestCase {
         var missing: [String] = []
         for module in Self.sourceModules {
             let root = packageRoot.appendingPathComponent(module)
-            for file in try FileManager.default.subpaths(atPath: root.path) ?? [] where file.hasSuffix(".swift") {
+            for file in FileManager.default.subpaths(atPath: root.path) ?? [] where file.hasSuffix(".swift") {
                 guard !file.hasSuffix("make_icon.swift") else { continue }
                 let text = (try? String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)) ?? ""
                 for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {

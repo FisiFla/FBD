@@ -22,7 +22,7 @@ struct FilterControlsView: View {
             .onAppear {
                 // Hydrate from any active overlay filter so reopening the view
                 // shows the current parameters instead of resetting to neutral.
-                filterParams = DisplayController.shared.activeScreenFilter(for: display) ?? .neutral
+                filterParams = DisplayController.shared.activeScreenFilter(for: display)
                 // Persisted per display; 0 (the default, for any display the
                 // user never touched) spawns no mask at all.
                 cornerRadius = Settings.cornerRadius(for: display.identityKey)

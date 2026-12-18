@@ -2,8 +2,8 @@ import CoreGraphics
 import XCTest
 @testable import FBDCore
 
-/// Pure geometry tests for `CursorContainment`.
-final class CursorContainmentTests: XCTestCase {
+/// Pure geometry edge-case tests for `CursorContainment`.
+final class CursorContainmentEdgeCaseTests: XCTestCase {
     func testPointerOutsideForbiddenReturnsNil() {
         let forbidden = CGRect(x: 1920, y: 0, width: 1920, height: 1080)
         let fallback = CGRect(x: 0, y: 0, width: 1920, height: 1080)
