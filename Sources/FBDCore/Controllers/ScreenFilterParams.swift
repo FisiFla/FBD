@@ -60,20 +60,26 @@ public struct ScreenFilterParams: Equatable, Sendable {
         offsetY: Double = 0,
         lutPath: String? = nil
     ) {
-        self.brightness = brightness
-        self.contrast = contrast
-        self.saturation = saturation
-        self.gamma = gamma
-        self.temperature = temperature
+        self.brightness = brightness.isFinite ? brightness : 1
+        self.contrast = contrast.isFinite ? contrast : 1
+        self.saturation = saturation.isFinite ? saturation : 1
+        let safeGamma = gamma.isFinite ? gamma : 1
+        self.gamma = max(safeGamma, 0.01)
+        self.temperature = temperature.isFinite ? temperature : 1
         self.invert = invert
-        self.sharpness = min(max(sharpness, 0), Self.maxSharpness)
-        self.unsharpRadius = min(max(unsharpRadius, 0), Self.maxUnsharpRadius)
-        let clampedZoom = min(max(zoom, 1), Self.maxZoom)
+        let safeSharpness = sharpness.isFinite ? sharpness : 0
+        self.sharpness = min(max(safeSharpness, 0), Self.maxSharpness)
+        let safeRadius = unsharpRadius.isFinite ? unsharpRadius : 1
+        self.unsharpRadius = min(max(safeRadius, 0), Self.maxUnsharpRadius)
+        let safeZoom = zoom.isFinite ? zoom : 1
+        let clampedZoom = min(max(safeZoom, 1), Self.maxZoom)
         self.zoom = clampedZoom
         // Half the margin the zoomed viewport leaves around the source.
         let limit = (1 - 1 / clampedZoom) / 2
-        self.offsetX = min(max(offsetX, -limit), limit)
-        self.offsetY = min(max(offsetY, -limit), limit)
+        let safeOffsetX = offsetX.isFinite ? offsetX : 0
+        let safeOffsetY = offsetY.isFinite ? offsetY : 0
+        self.offsetX = min(max(safeOffsetX, -limit), limit)
+        self.offsetY = min(max(safeOffsetY, -limit), limit)
         self.lutPath = lutPath
     }
 

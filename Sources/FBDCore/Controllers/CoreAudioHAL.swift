@@ -55,13 +55,12 @@ public final class CoreAudioHal: CoreAudioHAL {
 
     public func name(of device: AudioDeviceID) -> String? {
         var address = Self.address(kAudioObjectPropertyName)
-        var name: CFString = "" as CFString
-        var size = UInt32(MemoryLayout<CFString>.size)
-        let status = withUnsafeMutablePointer(to: &name) { pointer -> OSStatus in
-            AudioObjectGetPropertyData(device, &address, 0, nil, &size, pointer)
-        }
-        guard status == noErr, (name as String).isEmpty == false else { return nil }
-        return name as String
+        var raw: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let status = AudioObjectGetPropertyData(device, &address, 0, nil, &size, &raw)
+        guard status == noErr, let cfString = raw?.takeRetainedValue() else { return nil }
+        let value = cfString as String
+        return value.isEmpty ? nil : value
     }
 
     public func volume(of device: AudioDeviceID) -> Double? {
@@ -84,19 +83,37 @@ public final class CoreAudioHal: CoreAudioHAL {
 
     @discardableResult
     public func setVolume(_ value: Double, on device: AudioDeviceID) -> Bool {
+        guard value.isFinite else { return false }
         let clamped = Float32(min(max(value, 0), 1))
-        for element in [kAudioObjectPropertyElementMain, AudioObjectPropertyElement(1)] {
-            var address = Self.address(
-                kAudioDevicePropertyVolumeScalar, scope: kAudioDevicePropertyScopeOutput, element: element
-            )
-            guard AudioObjectHasProperty(device, &address) else { continue }
+        var mainAddress = Self.address(
+            kAudioDevicePropertyVolumeScalar,
+            scope: kAudioDevicePropertyScopeOutput,
+            element: kAudioObjectPropertyElementMain
+        )
+        let size = UInt32(MemoryLayout<Float32>.size)
+        if AudioObjectHasProperty(device, &mainAddress) {
             var scalar = clamped
-            let size = UInt32(MemoryLayout<Float32>.size)
-            if AudioObjectSetPropertyData(device, &address, 0, nil, size, &scalar) == noErr {
+            if AudioObjectSetPropertyData(device, &mainAddress, 0, nil, size, &scalar) == noErr {
                 return true
             }
         }
-        return false
+        // Per-channel fallback: write every output channel (e.g. L + R) so stereo
+        // balance is preserved on USB DACs and virtual outputs without a main element.
+        let channelCount = max(outputChannelCount(of: device), 2)
+        var wroteAny = false
+        for channel in 1...channelCount {
+            var address = Self.address(
+                kAudioDevicePropertyVolumeScalar,
+                scope: kAudioDevicePropertyScopeOutput,
+                element: AudioObjectPropertyElement(channel)
+            )
+            guard AudioObjectHasProperty(device, &address) else { continue }
+            var scalar = clamped
+            if AudioObjectSetPropertyData(device, &address, 0, nil, size, &scalar) == noErr {
+                wroteAny = true
+            }
+        }
+        return wroteAny
     }
 
     public func isMuted(_ device: AudioDeviceID) -> Bool? {
@@ -120,20 +137,24 @@ public final class CoreAudioHal: CoreAudioHAL {
     // MARK: - Helpers
 
     private func hasOutputStreams(_ device: AudioDeviceID) -> Bool {
+        outputChannelCount(of: device) > 0
+    }
+
+    private func outputChannelCount(of device: AudioDeviceID) -> Int {
         var address = Self.address(
             kAudioDevicePropertyStreamConfiguration, scope: kAudioDevicePropertyScopeOutput
         )
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr, size > 0 else {
-            return false
+            return 0
         }
         let raw = UnsafeMutableRawPointer.allocate(
             byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment
         )
         defer { raw.deallocate() }
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return false }
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return 0 }
         let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
-        return list.reduce(0) { $0 + Int($1.mNumberChannels) } > 0
+        return list.reduce(0) { $0 + Int($1.mNumberChannels) }
     }
 
     private static func address(

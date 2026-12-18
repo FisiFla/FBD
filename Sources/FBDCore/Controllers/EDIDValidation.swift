@@ -27,9 +27,23 @@ public enum EDIDValidation {
             return "missing the EDID header (00 FF FF FF FF FF FF 00)"
         }
         // Base-block checksum: all 128 bytes sum to 0 (mod 256).
-        let sum = data.prefix(128).reduce(0) { ($0 + Int($1)) & 0xFF }
-        guard sum == 0 else {
+        let bytes = [UInt8](data)
+        let baseSum = bytes[0..<128].reduce(0) { ($0 + Int($1)) & 0xFF }
+        guard baseSum == 0 else {
             return "base block checksum mismatch"
+        }
+        // Verify extension count byte (byte 126) and every extension block checksum.
+        let extensionCount = (bytes.count / 128) - 1
+        let declaredExtensions = Int(bytes[126])
+        guard declaredExtensions == extensionCount else {
+            return "extension block count mismatch (header declares \(declaredExtensions), found \(extensionCount))"
+        }
+        for block in 1..<(bytes.count / 128) {
+            let start = block * 128
+            let blockSum = bytes[start..<(start + 128)].reduce(0) { ($0 + Int($1)) & 0xFF }
+            guard blockSum == 0 else {
+                return "extension block \(block) checksum mismatch"
+            }
         }
         return nil
     }

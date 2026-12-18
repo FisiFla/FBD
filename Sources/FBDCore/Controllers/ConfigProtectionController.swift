@@ -33,6 +33,10 @@ public final class ConfigProtectionController {
         self.defaults = defaults
     }
 
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
     // MARK: - Persistence
 
     /// Same suite selection as Settings: the app bundle's standard domain IS

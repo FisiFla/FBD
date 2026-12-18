@@ -58,23 +58,44 @@ public enum EdgeCrossingMath {
             best = (candidate, slide)
         }
 
-        for other in displays where other != here && other.width > 0 && other.height > 0 {
-            if push.dx > 0, point.x >= here.maxX - slack, abs(other.minX - here.maxX) <= slack,
+        let neighbors = displays.filter { $0 != here && $0.width > 0 && $0.height > 0 }
+        // If ANY neighbour on the pushed edge already accepts the pointer
+        // naturally at this coordinate, macOS will cross into it without help;
+        // do not warp onto another stacked neighbour along the same edge.
+        let crossesRightNaturally = push.dx > 0 && point.x >= here.maxX - slack && neighbors.contains {
+            abs($0.minX - here.maxX) <= slack && crossesNaturally($0, coordinate: point.y, alongX: true)
+        }
+        let crossesLeftNaturally = push.dx < 0 && point.x <= here.minX + slack && neighbors.contains {
+            abs($0.maxX - here.minX) <= slack && crossesNaturally($0, coordinate: point.y, alongX: true)
+        }
+        let crossesDownNaturally = push.dy > 0 && point.y >= here.maxY - slack && neighbors.contains {
+            abs($0.minY - here.maxY) <= slack && crossesNaturally($0, coordinate: point.x, alongX: false)
+        }
+        let crossesUpNaturally = push.dy < 0 && point.y <= here.minY + slack && neighbors.contains {
+            abs($0.maxY - here.minY) <= slack && crossesNaturally($0, coordinate: point.x, alongX: false)
+        }
+
+        for other in neighbors {
+            if push.dx > 0, !crossesRightNaturally,
+               point.x >= here.maxX - slack, abs(other.minX - here.maxX) <= slack,
                !crossesNaturally(other, coordinate: point.y, alongX: true) {
                 let y = clamp(point.y, low: other.minY, high: other.maxY - 1)
                 offer(CGPoint(x: other.minX, y: y), slide: abs(y - point.y))
             }
-            if push.dx < 0, point.x <= here.minX + slack, abs(other.maxX - here.minX) <= slack,
+            if push.dx < 0, !crossesLeftNaturally,
+               point.x <= here.minX + slack, abs(other.maxX - here.minX) <= slack,
                !crossesNaturally(other, coordinate: point.y, alongX: true) {
                 let y = clamp(point.y, low: other.minY, high: other.maxY - 1)
                 offer(CGPoint(x: other.maxX - 1, y: y), slide: abs(y - point.y))
             }
-            if push.dy > 0, point.y >= here.maxY - slack, abs(other.minY - here.maxY) <= slack,
+            if push.dy > 0, !crossesDownNaturally,
+               point.y >= here.maxY - slack, abs(other.minY - here.maxY) <= slack,
                !crossesNaturally(other, coordinate: point.x, alongX: false) {
                 let x = clamp(point.x, low: other.minX, high: other.maxX - 1)
                 offer(CGPoint(x: x, y: other.minY), slide: abs(x - point.x))
             }
-            if push.dy < 0, point.y <= here.minY + slack, abs(other.maxY - here.minY) <= slack,
+            if push.dy < 0, !crossesUpNaturally,
+               point.y <= here.minY + slack, abs(other.maxY - here.minY) <= slack,
                !crossesNaturally(other, coordinate: point.x, alongX: false) {
                 let x = clamp(point.x, low: other.minX, high: other.maxX - 1)
                 offer(CGPoint(x: x, y: other.maxY - 1), slide: abs(x - point.x))

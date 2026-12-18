@@ -21,6 +21,10 @@ public final class BrightnessChangeObserver {
 
     public init() {}
 
+    deinit {
+        unobserveAll()
+    }
+
     /// Register for hardware brightness-change notifications on `display`.
     /// On change, `display.brightness` is updated on the main thread and
     /// `Notification.Name.fbdDisplayUpdated` is posted with
@@ -54,6 +58,19 @@ public final class BrightnessChangeObserver {
         lock.unlock()
         guard wasObserved else { return }
         DisplayServicesAPI.unregisterForBrightnessChanges(displayID: displayID)
+    }
+
+    /// Stop observing every display that is no longer in `liveIDs`.
+    public func prune(keeping liveIDs: Set<CGDirectDisplayID>) {
+        lock.lock()
+        let vanished = observed.keys.filter { !liveIDs.contains($0) }
+        for id in vanished {
+            observed.removeValue(forKey: id)
+        }
+        lock.unlock()
+        for id in vanished {
+            DisplayServicesAPI.unregisterForBrightnessChanges(displayID: id)
+        }
     }
 
     /// Stop observing every display.

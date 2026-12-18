@@ -52,6 +52,13 @@ public final class EdgeCrossingController {
 
     public init() {}
 
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        timer?.invalidate()
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+    }
+
     /// True while the pointer is being watched.
     public var isActive: Bool { globalMonitor != nil }
 

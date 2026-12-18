@@ -50,6 +50,7 @@ public final class DisplayGroupsController {
             return
         }
         groups.remove(at: index)
+        GroupSyncStore.remove(groupID: id, defaults: defaults)
         save()
         log.debug("deleted group \(id)")
     }
@@ -167,12 +168,6 @@ public final class DisplayGroupsController {
         }
 
         let members = group.displayIDs.sorted()
-        let sourceID: CGDirectDisplayID?
-        if let reference = referenceDisplayID, members.contains(reference) {
-            sourceID = reference
-        } else {
-            sourceID = members.first
-        }
         let ceilings = Dictionary(uniqueKeysWithValues: members.map { ($0, ceilingNits($0)) })
         let request = GroupSyncRequest(
             members: members,
@@ -181,8 +176,8 @@ public final class DisplayGroupsController {
             syncTargetIDs: targets,
             virtualDisplayIDs: virtualDisplayIDs,
             includeVirtualScreens: includeVirtualScreens(forGroup: group.id),
-            sourceDisplayID: sourceID,
-            sourceCeilingNits: sourceID.map { ceilings[$0] ?? 0 },
+            sourceDisplayID: referenceDisplayID,
+            sourceCeilingNits: nil,
             targetCeilingNits: ceilings,
             value: value,
             matchBrightnessInNits: matchBrightnessInNits

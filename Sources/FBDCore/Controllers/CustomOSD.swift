@@ -39,7 +39,7 @@ public final class CustomOSD {
     /// (clamped). `displayID` selects the display; nil shows on the display
     /// containing the cursor.
     public func show(icon: String, value: Double, displayID: CGDirectDisplayID? = nil) {
-        guard Settings.customOSDEnabled else { return }
+        guard Settings.customOSDEnabled, value.isFinite else { return }
         let clamped = min(max(value, 0), 1)
         let style = OSDStyle.load()
         guard let screen = targetScreen(displayID: displayID) else {

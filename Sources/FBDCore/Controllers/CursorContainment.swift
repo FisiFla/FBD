@@ -26,12 +26,31 @@ public enum CursorContainment {
         // than warping it to a coordinate on no display at all.
         guard fallback.width >= 2, fallback.height >= 2 else { return nil }
 
+        let clampedY = min(max(cursor.y, fallback.minY + 1), fallback.maxY - 1)
+        let clampedX = min(max(cursor.x, fallback.minX + 1), fallback.maxX - 1)
         let candidates = [
-            CGPoint(x: fallback.minX + 1, y: cursor.y),
-            CGPoint(x: fallback.maxX - 1, y: cursor.y),
-            CGPoint(x: cursor.x, y: fallback.minY + 1),
-            CGPoint(x: cursor.x, y: fallback.maxY - 1),
+            CGPoint(x: fallback.minX + 1, y: clampedY),
+            CGPoint(x: fallback.maxX - 1, y: clampedY),
+            CGPoint(x: clampedX, y: fallback.minY + 1),
+            CGPoint(x: clampedX, y: fallback.maxY - 1),
         ]
+        return candidates.min {
+            distance($0, cursor) < distance($1, cursor)
+        }
+    }
+
+    /// Multi-display overload: evaluates each fallback display individually so
+    /// the bounding union of non-adjacent displays cannot enclose `forbidden`
+    /// or land the pointer in dead space between screens.
+    public static func repelledPosition(
+        cursor: CGPoint,
+        forbidden: CGRect,
+        fallbacks: [CGRect]
+    ) -> CGPoint? {
+        guard forbidden.contains(cursor) else { return nil }
+        let candidates = fallbacks.compactMap { rect in
+            repelledPosition(cursor: cursor, forbidden: forbidden, fallback: rect)
+        }.filter { !forbidden.contains($0) }
         return candidates.min {
             distance($0, cursor) < distance($1, cursor)
         }

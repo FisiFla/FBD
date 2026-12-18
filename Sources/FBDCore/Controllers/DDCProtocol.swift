@@ -144,7 +144,14 @@ public enum DDC {
         guard expected == bytes[10] else { return .badChecksum(expected: expected, actual: bytes[10]) }
         let maxValue = UInt16(bytes[6]) << 8 | UInt16(bytes[7])
         let effectiveCode = code ?? bytes[4]
-        if maxValue == 0, effectiveCode != VCPCode.inputSource.rawValue {
+        let nonContinuousCodes: Set<UInt8> = [
+            VCPCode.colorPreset.rawValue,
+            VCPCode.inputSource.rawValue,
+            VCPCode.audioMute.rawValue,
+            VCPCode.osd.rawValue,
+            VCPCode.dpms.rawValue,
+        ]
+        if maxValue == 0, !nonContinuousCodes.contains(effectiveCode) {
             return .zeroMaximum
         }
         return nil
@@ -186,9 +193,11 @@ public enum DDC {
     /// A fragment with no data marks the end of the string.
     public static func parseCapabilitiesFragment(_ data: Data) -> (offset: Int, payload: [UInt8])? {
         let bytes = [UInt8](data)
-        guard bytes.count >= 6, bytes[2] == 0xE3 else { return nil }
+        guard bytes.count >= 6, bytes[0] == replySignature, bytes[2] == 0xE3 else { return nil }
         let length = Int(bytes[1] & 0x7F)
         guard length >= 3, bytes.count >= 2 + length + 1 else { return nil }
+        let checksumIndex = 2 + length
+        guard replyChecksum(Array(bytes[0..<checksumIndex])) == bytes[checksumIndex] else { return nil }
         let offset = Int(bytes[3]) << 8 | Int(bytes[4])
         return (offset, Array(bytes[5 ..< 2 + length]))
     }

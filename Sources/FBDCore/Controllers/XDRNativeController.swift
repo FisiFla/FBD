@@ -100,6 +100,7 @@ public final class XDRNativeController {
                     return // setUpscaleTarget already updated state and posted
                 }
                 log.warning("Re-applying persisted XDR upscale target \(persisted) nits failed on display \(display.id)")
+                targetNits = nil
             } else {
                 log.warning("Persisted XDR upscale target \(persisted) nits but display \(display.id) has no writable slot; clearing")
                 clearPersistedTarget(for: display)

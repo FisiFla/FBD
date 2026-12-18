@@ -64,16 +64,17 @@ public enum EDIDParser {
                 // DTD layout: byte 2 hActive low, 3 hBlank low, 4 high nibbles (hActive/hBlank),
                 // byte 5 vActive low, 6 vBlank low, 7 high nibbles (vActive/vBlank).
                 let hActive = UInt16(bytes[offset + 4] & 0xF0) << 4 | UInt16(bytes[offset + 2])
-                let hBlank = UInt16(bytes[offset + 4] & 0x0F) << 8 | UInt16(bytes[offset + 3])
                 let vActive = UInt16(bytes[offset + 7] & 0xF0) << 4 | UInt16(bytes[offset + 5])
-                let vBlank = UInt16(bytes[offset + 7] & 0x0F) << 8 | UInt16(bytes[offset + 6])
-                if hActive + hBlank > 0, vActive + vBlank > 0 {
+                if hActive > 0, vActive > 0 {
                     preferredTiming = (hActive, vActive)
                 }
             } else if bytes[offset + 3] == 0xFC {
-                // Monitor name descriptor
+                // Monitor name descriptor: per VESA EDID 1.4, terminated at the first 0x0A.
                 var nameBytes = Array(bytes[(offset + 5)..<(offset + 18)])
-                while nameBytes.last == 0x0A || nameBytes.last == 0x20 {
+                if let nl = nameBytes.firstIndex(of: 0x0A) {
+                    nameBytes = Array(nameBytes[..<nl])
+                }
+                while nameBytes.last == 0x20 {
                     nameBytes.removeLast()
                 }
                 let name = String(decoding: nameBytes, as: UTF8.self)
@@ -114,24 +115,27 @@ public enum EDIDParser {
         let c2 = ((b0 & 0x03) << 3) | ((b1 >> 5) & 0x07)
         let c3 = b1 & 0x1F
         func letter(_ v: UInt8) -> String {
-            v == 0 ? "" : String(UnicodeScalar(0x40 + v))
+            (1...26).contains(v) ? String(UnicodeScalar(0x40 + v)) : ""
         }
         return letter(c1) + letter(c2) + letter(c3)
     }
 
-    /// EDID chromaticity bit-packing: 2 bits per coordinate, 6 channels, LSB first.
+    /// VESA EDID 1.3/1.4 chromaticity bit-packing (bytes 25–34):
+    /// - byte 25: Red X [7:6], Red Y [5:4], Green X [3:2], Green Y [1:0] (2-bit LSBs)
+    /// - byte 26: Blue X [7:6], Blue Y [5:4], White X [3:2], White Y [1:0] (2-bit LSBs)
+    /// - bytes 27–34: 8-bit MSBs for Red X, Red Y, Green X, Green Y, Blue X, Blue Y, White X, White Y.
     static func decodeChromaticity(_ b: [UInt8]) -> ((Double, Double), (Double, Double), (Double, Double), (Double, Double)) {
         func coord(_ hi: UInt8, _ lo: UInt8) -> Double {
             Double((Int(hi) << 2) | Int(lo)) / 1024.0
         }
-        let redX = coord(b[25], b[29] & 0x03)
-        let redY = coord(b[26], (b[29] >> 2) & 0x03)
-        let greenX = coord(b[27], (b[29] >> 4) & 0x03)
-        let greenY = coord(b[28], (b[29] >> 6) & 0x03)
-        let blueX = coord(b[30], b[33] & 0x03)
-        let blueY = coord(b[31], (b[33] >> 2) & 0x03)
-        let whiteX = coord(b[32], (b[33] >> 4) & 0x03)
-        let whiteY = coord(b[34], (b[33] >> 6) & 0x03)
+        let redX   = coord(b[27], (b[25] >> 6) & 0x03)
+        let redY   = coord(b[28], (b[25] >> 4) & 0x03)
+        let greenX = coord(b[29], (b[25] >> 2) & 0x03)
+        let greenY = coord(b[30],  b[25]       & 0x03)
+        let blueX  = coord(b[31], (b[26] >> 6) & 0x03)
+        let blueY  = coord(b[32], (b[26] >> 4) & 0x03)
+        let whiteX = coord(b[33], (b[26] >> 2) & 0x03)
+        let whiteY = coord(b[34],  b[26]       & 0x03)
         return ((redX, redY), (greenX, greenY), (blueX, blueY), (whiteX, whiteY))
     }
 }
