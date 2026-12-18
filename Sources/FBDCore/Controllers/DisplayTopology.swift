@@ -65,7 +65,13 @@ public final class CoreGraphicsDisplayTopology: DisplayTopology {
     }
 
     public func builtinDisplayID() -> CGDirectDisplayID? {
-        onlineDisplays().keys.first(where: { isBuiltin($0) })
+        if let online = onlineDisplays().keys.first(where: { isBuiltin($0) }) {
+            return online
+        }
+        // A soft-disconnected built-in panel drops out of CGGetOnlineDisplayList
+        // on macOS 27; fall back to the full CGS display list so policies can
+        // still locate and re-enable it.
+        return (try? CGSAPI.displayList())?.first(where: { isBuiltin($0) })
     }
 
     public func isBuiltin(_ displayID: CGDirectDisplayID) -> Bool {

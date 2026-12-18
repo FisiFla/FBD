@@ -77,26 +77,30 @@ missing stays off.
 |---|---|---|---|
 | Apple brightness / resolution | ✅ | ✅ | ✅ live-verified |
 | DDC/CI (external displays, Apple Silicon) | ✅ live-verified on an external monitor | ✅ same | ✅ same |
-| Virtual displays | ⚠️ `CGVirtualDisplay`, unverified | ✅ `SLVirtualDisplay` | ✅ live-verified |
+| Virtual displays | ⚠️ `CGVirtualDisplay` (ObjC shim live-verified on macOS 27; macOS 13–15 host unverified) | ✅ `SLVirtualDisplay` | ✅ live-verified |
 | XDR upscaling (native preset rewrite) | ✅ | ⚠️ write-protected → software boost | ⚠️ write-protected → software boost (the boost overlay is live-verified); preset switching ✅ |
 | Night Shift / Dark Mode / True Tone / OSD / PiP / profiles | ✅ | ✅ | ✅ live-verified |
 | Full-screen software filters | ✅ | ✅ | ✅ live-verified |
 | EDID | ✅ live-verified on an external monitor; the built-in panel exposes none | ✅ same | ✅ same |
 | Below-floor brightness blend | ✅ live-verified below an external monitor's own floor; needs Screen Recording | ✅ same | ✅ same |
 | HiDPI smooth scaling | ✅ live-verified on hardware (the privileged write and the re-enumeration) | ✅ same | ✅ same |
-| Remembered disconnects · docked built-in · ambient sync | ⚠️ implemented, not verified on hardware | ⚠️ same | ⚠️ same |
+| Remembered disconnects · docked built-in · ambient sync | ✅ live-verified on hardware | ✅ same | ✅ same |
 
 *Live-verified* means it was measured on a real machine, not merely
 implemented; the evidence is in [`docs/PRIVATE_APIS.md`](docs/PRIVATE_APIS.md).
-Two machines carry it: the built-in XDR panel of an M1 Max on macOS 27, and —
-since 2026-10-28 — a second Apple Silicon Mac with an external monitor, which
-verified DDC/CI, EDID, the below-floor blend and HiDPI smooth scaling. Those
-four rows read live-verified in every macOS column because the same code path
-serves all three versions; the measurement was one monitor on one machine, so
-a second display with unusual DDC quirks can still surprise the transport.
-Screen rotation on an external display and the three display-connection
-behaviours (remembered disconnects, the docked built-in display, the ambient
-sync) are implemented but unverified.
+Three machines carry it: the built-in XDR panel of an M1 Max on macOS 27, a
+second Apple Silicon Mac with an external monitor (2026-10-28, which verified
+DDC/CI, EDID, the below-floor blend and HiDPI smooth scaling), and an M5 Pro
+(`Mac17,8`) on macOS 27.2.1 with two external Dell S2725QC monitors
+(2026-12-18, which verified remembered disconnects, the docked built-in policy,
+ambient brightness sync, `scripts/ddc-smoke.sh`, and the `CGVirtualDisplay`
+ObjC runtime shim). Rows backed by the same code path across releases read
+live-verified in every macOS column; individual monitors can still have DDC
+quirks (on that setup, one S2725QC accepted VCP `0x10` brightness writes while
+the second ignored them in its current OSD mode). On macOS 27.2.1,
+`SLSSetDisplayRotation` returned an error on the external monitor as well as
+the built-in panel, so external rotation remains unverified / rejected by
+SkyLight there, and macOS 13–15 has not been tested on a 13–15 host.
 
 Two safety notes. The built-in display is **not** disconnected on base-M3
 MacBooks, where Apple repurposed the panel's connection for clamshell mode —

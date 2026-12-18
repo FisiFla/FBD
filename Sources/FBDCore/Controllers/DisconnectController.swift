@@ -42,6 +42,7 @@ public final class DisconnectController: DisplayEnabling {
     private var hasRegistered = false
     private var observer: NSObjectProtocol?
     private static let disabledByUsKey = "builtInDisabledByUs"
+    private static let disabledBuiltInIDKey = "builtInDisabledDisplayID"
 
     private let defaults: UserDefaults
 
@@ -86,6 +87,23 @@ public final class DisconnectController: DisplayEnabling {
     var builtInDisabledByUs: Bool {
         get { defaults.bool(forKey: Self.disabledByUsKey) }
         set { defaults.set(newValue, forKey: Self.disabledByUsKey) }
+    }
+
+    /// Persisted display ID of the built-in panel disabled by us, so we can
+    /// re-enable it even if macOS omits a soft-disconnected built-in display
+    /// from `CGGetOnlineDisplayList` / `CGSGetDisplayList`.
+    var builtInDisabledDisplayID: CGDirectDisplayID? {
+        get {
+            let raw = defaults.integer(forKey: Self.disabledBuiltInIDKey)
+            return raw > 0 ? CGDirectDisplayID(raw) : nil
+        }
+        set {
+            if let newValue {
+                defaults.set(Int(newValue), forKey: Self.disabledBuiltInIDKey)
+            } else {
+                defaults.removeObject(forKey: Self.disabledBuiltInIDKey)
+            }
+        }
     }
 
     public init(
@@ -135,9 +153,20 @@ public final class DisconnectController: DisplayEnabling {
     /// they say "not this time", and a request that outlived that would keep
     /// switching the screen off on the next replug.
     private func forgetRememberedDisconnect(for displayID: CGDirectDisplayID) {
-        guard let identity = topology.onlineDisplays()[displayID] else { return }
-        guard memory.isRemembered(identity) else { return }
-        memory.forget(identity)
+        if let identity = topology.onlineDisplays()[displayID] {
+            if memory.isRemembered(identity) {
+                memory.forget(identity)
+            }
+            return
+        }
+        // A soft-disconnected display drops out of CGGetOnlineDisplayList on
+        // real hardware until re-enabled; fall back to its CG identity directly
+        // when CoreGraphics still exposes a non-zero vendor for this displayID.
+        guard CGDisplayVendorNumber(displayID) != 0 else { return }
+        let identity = CoreGraphicsDisplayTopology.identityKey(for: displayID)
+        if memory.isRemembered(identity) {
+            memory.forget(identity)
+        }
     }
 
     // MARK: - Enable / disable
@@ -171,6 +200,13 @@ public final class DisconnectController: DisplayEnabling {
             return false
         }
         SkyLightAPI.detectDisplays()
+        if enabled {
+            // Re-run forget after the display returns to CGGetOnlineDisplayList
+            // and record it as known-online so the notification below cannot
+            // treat the user's reconnect as an unsolicited replug.
+            forgetRememberedDisconnect(for: displayID)
+            knownOnlineIDs.insert(displayID)
+        }
         NotificationCenter.default.post(name: .fbdDisplaysChanged, object: nil)
         log.debug("display \(displayID) \(enabled ? "enabled" : "disabled")")
         return true
@@ -255,7 +291,9 @@ public final class DisconnectController: DisplayEnabling {
     /// base-M3 MacBook the built-in panel may not come back without a reboot,
     /// so the guard has to refuse *before* any SkyLight/CGS call goes out.
     func evaluateBuiltInDisplay() {
-        guard let builtInID = topology.builtinDisplayID() else {
+        let resolvedBuiltInID = topology.builtinDisplayID()
+            ?? (builtInDisabledByUs ? builtInDisabledDisplayID : nil)
+        guard let builtInID = resolvedBuiltInID else {
             // No built-in display connected (e.g. headless Mac) — nothing to do.
             return
         }
@@ -306,9 +344,12 @@ public final class DisconnectController: DisplayEnabling {
     /// `.fbdDisplaysChanged`, and an observer must not see a stale flag and act on it again.
     /// Rolled back if the call is refused or fails.
     private func setBuiltIn(enabled: Bool, displayID: CGDirectDisplayID) {
+        let previousID = builtInDisabledDisplayID
         builtInDisabledByUs = !enabled
+        builtInDisabledDisplayID = enabled ? nil : displayID
         if !displayEnabler.setEnabled(enabled, displayID: displayID) {
             builtInDisabledByUs = enabled
+            builtInDisabledDisplayID = previousID
         }
     }
 }

@@ -44,10 +44,10 @@ and FOSS implementations (lunar, displayplacer).
 | Preset data keys (`PresetHostMaxPotentialEDRHeadroom`, `PresetMaxHDRLuminance`, `PresetMaxSDRLuminance`, `PresetHostMaxSliderBrightness`, `PresetHostMinSliderBrightness`, `PresetName`, `PresetValid`, …) | ✅ read live from the built-in XDR (47–48 keys per preset) | SkyLightAPI / XDRPreset |
 | `DisplayServicesRegisterForBrightnessChangeNotifications` (+unregister) | ✅ `void *observer` token + `CFDictionaryRef userInfo["value"]`; bridged via `BrightnessCallbackRegistry` | BrightnessChangeObserver |
 | `SLSGetDisplayModeMinRefreshRate(display, modeID, float *outRate)` | ✅ 3-arg `CGError` signature (confirmed via SkyLight disassembly on macOS 27.3; earlier 2-arg declaration corrupted arm64 register/return state) | SkyLightAPI.modeCapabilities |
-| `SLSSetDisplayRotation(displayID, rotation)` | ⚠️ 2-arg signature (no `cid` argument; confirmed via SkyLight disassembly on macOS 27.3); returns error on built-in panel — external-display check pending | SkyLightAPI / DisplayController / rotation submenu |
+| `SLSSetDisplayRotation(displayID, rotation)` | ⚠️ 2-arg signature (no `cid` argument; confirmed via SkyLight disassembly on macOS 27.3); returns error on built-in panel and on external `DELL S2725QC` (macOS 27.2.1, 2026-12-18) | SkyLightAPI / DisplayController / rotation submenu |
 | `SLSDisplaySetUnderscan(displayID, float scale)` | ⚠️ 2-arg `CGError` + `float` signature (confirmed via SkyLight disassembly); `UnderscanController` fails closed until verified on TV hardware | SkyLightAPI / UnderscanController |
 | `IODPDeviceCreateWithService(CFAllocatorRef, io_service_t)` | ✅ 2-arg CF-create signature (confirmed via IOKit disassembly; caller releases via `CFRelease`) | `fbd_iodp.c` / IODPAPI |
-| `CGVirtualDisplay*` (`CoreGraphics.framework`, ObjC runtime via `FBDCGVD*` shims) | ℹ️ legacy fallback (macOS 13–15); classes live in `CoreGraphics.framework` (not `VirtualDisplay.framework`), reached via `NSClassFromString` | `fbd_virtual_display.c` / CGVirtualDisplayAPI |
+| `CGVirtualDisplay*` (`CoreGraphics.framework`, ObjC runtime via `FBDCGVD*` shims) | ⚠️ legacy fallback (macOS 13–15); classes live in `CoreGraphics.framework` (not `VirtualDisplay.framework`), reached via `NSClassFromString` — shim create/active/destroy live-verified on macOS 27.2.1 (2026-12-18); macOS 13–15 host still unverified | `fbd_virtual_display.c` / CGVirtualDisplayAPI |
 
 ## Tier 5 (verified)
 
@@ -310,6 +310,46 @@ them, ran there:
 What this does **not** turn into a verified claim: DDC/CI under Rosetta (still unsupported by
 design), the repository's own `scripts/ddc-smoke.sh` as the harness that produced these
 results, a DDC reply from a second monitor, and the connection behaviours above.
+
+## Live-verified on a third machine — 2026-12-18
+
+Apple M5 Pro (`Mac17,8`), macOS 27.2.1 (`26B131`), built-in XDR Retina display (`id 1`) plus
+two external `DELL S2725QC` monitors (`id 4` landscape `5120x2880@120` HiDPI, `id 5` portrait
+`2880x5120@120` HiDPI):
+
+- **Remembered disconnects** — `DisconnectController` soft-disconnected and remembered
+  `DELL S2725QC (2)` (`active: [1, 4]`), a simulated replug brought it back (`[1, 4, 5]`), a
+  fresh `DisconnectController` over the same store automatically disconnected it again
+  (`active: [1, 4]`), and `setEnabled(true)` restored it (`[1, 4, 5]`), cleared the remembered
+  entry, and kept it active on subsequent evaluation. Live verification also uncovered that a
+  soft-disconnected display drops out of `CGGetOnlineDisplayList` on macOS 27; `DisconnectController`
+  now forgets remembered entries after `SkyLightAPI.detectDisplays()` (with direct CG identity
+  fallback) as well as before `CGSAPI.setEnabled`.
+- **Docked built-in** — `BuiltInDisconnectGuard.builtInDisconnectAllowed` returned `true` on
+  `Mac17,8`. Turning `dockedBuiltInOffEnabled` on disabled the built-in display (`active: [4, 5]`,
+  `builtInDisabledByUs = true`); turning it back off automatically re-enabled the built-in
+  display (`active: [1, 4, 5]`, `builtInDisabledByUs = false`). Live verification caught that
+  the soft-disconnected built-in panel also leaves `CGGetOnlineDisplayList`; `CoreGraphicsDisplayTopology`
+  now falls back to `CGSAPI.displayList()` and `DisconnectController` persists
+  `builtInDisabledDisplayID` so recovery succeeds even if the panel disappears from display lists.
+- **Ambient brightness sync** — with `DELL S2725QC (1)` opted in as a follower, writing `0.10`
+  (60 nits on the 600-nit built-in ceiling) via `DisplayServicesAPI.setBrightness` triggered
+  `BrightnessChangeObserver` → `DisplayController.syncAmbientBrightness` → DDC VCP `0x10` write
+  on `display 4`, read back at `60.0 %` (exact match for the 100-nit default external ceiling),
+  then both displays restored to baseline (`68.1 %` / `80.0 %`).
+- **`CGVirtualDisplay` ObjC shims (`FBDCGVD*`)** — all four `CGVirtualDisplay*` classes resolved
+  in `CoreGraphics.framework`; `CGVirtualDisplayAPI.create` brought up an active `960×540` HiDPI
+  logical (`1920×1080` backing) display (`displayID=10`), and `destroy()` removed it cleanly.
+  Note: this proves the shim on macOS 27.2.1, not on a macOS 13–15 host.
+- **XDR upscaling & presets (re-confirmed)** — `SLSDisplaySetPresetData` remains write-protected
+  on macOS 27.2.1 (`XDRNativeController.setUpscaleTarget(800)` returned `false` with presets
+  0–31 unchanged); preset switching (`0 → 1 → 0`) read back cleanly.
+- **`scripts/ddc-smoke.sh` on two monitors** — read-only run passed `10/10` across both
+  `DELL S2725QC` units (384-byte EDID, MCCS 2.1 / 37 VCP codes, brightness/contrast/volume).
+  `--write-test` passed brightness round-trip on `display 4` (`80.0 → 90 → 90.0`, restored
+  `80.0`), while `display 5` ignored VCP `0x10` writes (read back `75.0` after writing `85`).
+- **External display rotation** — `SLSSetDisplayRotation(4, 90)` returned a non-zero error on
+  `DELL S2725QC (1)` (`CGDisplayRotation` stayed `0°`), matching the built-in panel refusal.
 
 ## Notes
 
