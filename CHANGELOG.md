@@ -5,6 +5,8 @@ Versioning: semver from 1.0.0 (the first release with an update feed).
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-18
+
 ### Security
 - **Keychain fail-closed reads (`SecretStore`, `Settings`, `AutomationSeal`):** distinguished
   `.notFound` from `.unavailable(OSStatus)` so denied or locked Keychain reads fail closed instead
