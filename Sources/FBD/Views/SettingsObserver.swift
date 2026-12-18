@@ -24,13 +24,19 @@ final class SettingsObserver: ObservableObject {
             // Deferred a runloop turn: a control that writes a default while SwiftUI is updating
             // a view would otherwise publish a change from within that update.
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.tick &+= 1 }
+                Task { @MainActor in self?.tick &+= 1 }
             }
         })
         observers.append(NotificationCenter.default.addObserver(
             forName: .fbdHotkeysUnavailable, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.hotkeysUnavailable = true }
+            Task { @MainActor in self?.hotkeysUnavailable = true }
         })
+    }
+
+    deinit {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 }

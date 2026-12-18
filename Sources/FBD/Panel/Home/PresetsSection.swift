@@ -4,6 +4,7 @@ import SwiftUI
 
 struct PresetsSection: View {
     @ObservedObject var model: PanelModel
+    @ObservedObject private var settings = SettingsObserver.shared
 
     private var newPresetTarget: CGDirectDisplayID? {
         let main = CGMainDisplayID()

@@ -231,8 +231,9 @@ write_roundtrip() {
         record "write-$label" "fail" "$CHECK_MS" "wrote $target, read back $mid"
     fi
 
-    # Restore, and prove the restore landed.
+    # Restore, and prove the restore landed by reading back from the display.
     run_cli "$cmd" "$id" "$before"
+    run_cli "$cmd" "$id"
     local after
     after="$(last_number "$CHECK_OUT")"
     if ! is_number "$after"; then

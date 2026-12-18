@@ -329,4 +329,27 @@ final class GroupSyncPolicyTests: XCTestCase {
         GroupSyncStore.setIncludeVirtualScreens(true, groupID: "g1", defaults: defaults)
         XCTAssertTrue(GroupSyncStore.includeVirtualScreens(groupID: "g1", defaults: defaults))
     }
+
+    func testStoreRemoveCleansUpAllPerGroupKeys() {
+        let defaults = makeDefaults()
+        GroupSyncStore.setEnabled(false, groupID: "g1", defaults: defaults)
+        GroupSyncStore.setActivationPolicy(.allMembersPresent, groupID: "g1", defaults: defaults)
+        GroupSyncStore.setSyncSourceIDs([1], groupID: "g1", defaults: defaults)
+        GroupSyncStore.setSyncTargetIDs([2], groupID: "g1", defaults: defaults)
+        GroupSyncStore.setIncludeVirtualScreens(true, groupID: "g1", defaults: defaults)
+
+        GroupSyncStore.remove(groupID: "g1", defaults: defaults)
+
+        XCTAssertTrue(GroupSyncStore.isEnabled(groupID: "g1", defaults: defaults))
+        XCTAssertEqual(GroupSyncStore.activationPolicy(groupID: "g1", defaults: defaults), .always)
+        XCTAssertTrue(GroupSyncStore.syncSourceIDs(groupID: "g1", defaults: defaults).isEmpty)
+        XCTAssertTrue(GroupSyncStore.syncTargetIDs(groupID: "g1", defaults: defaults).isEmpty)
+        XCTAssertFalse(GroupSyncStore.includeVirtualScreens(groupID: "g1", defaults: defaults))
+    }
+
+    func testStoreIgnoresCorruptNegativeDisplayIDs() {
+        let defaults = makeDefaults()
+        defaults.set([-1, 42, Int.max], forKey: "groupSync.v1.g1.sources")
+        XCTAssertEqual(GroupSyncStore.syncSourceIDs(groupID: "g1", defaults: defaults), [42])
+    }
 }

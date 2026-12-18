@@ -7,7 +7,12 @@ final class AutomationSealTests: XCTestCase {
     private final class InMemorySecretStore: SecretStore {
         var items: [String: String] = [:]
         var failWrites = false
-        func read(account: String) -> String? { items[account] }
+        var unavailableStatus: OSStatus?
+        func readResult(account: String) -> SecretReadResult {
+            if let status = unavailableStatus { return .unavailable(status) }
+            if let value = items[account] { return .found(value) }
+            return .notFound
+        }
         func write(_ value: String, account: String) -> Bool {
             if failWrites { return false }
             items[account] = value
@@ -121,5 +126,14 @@ final class AutomationSealTests: XCTestCase {
         let store = InMemorySecretStore()
         store.failWrites = true
         XCTAssertNil(AutomationSeal.key(store: store, create: true))
+    }
+
+    func testKeyUnavailableDoesNotOverwriteExistingKey() throws {
+        let store = InMemorySecretStore()
+        let original = try XCTUnwrap(AutomationSeal.key(store: store, create: true))
+        store.unavailableStatus = errSecAuthFailed
+        XCTAssertNil(AutomationSeal.key(store: store, create: true))
+        store.unavailableStatus = nil
+        XCTAssertEqual(AutomationSeal.key(store: store, create: false), original)
     }
 }

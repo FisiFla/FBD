@@ -26,15 +26,23 @@ final class AppCore {
         statusItemController = StatusItemController()
     }
 
+    deinit {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        sigtermSource?.cancel()
+        httpReconcileTimer?.invalidate()
+        osdDebounceWorkItem?.cancel()
+    }
+
     func start() {
         installSigtermHandler()
         // Register first: displayController.start() posts .fbdDisplaysChanged
         // during its initial refresh — the status item must catch it so the
         // first popover shows the populated display list.
+        // Only topology changes affect status-item visibility; per-tick
+        // brightness updates (.fbdDisplayUpdated) do not need to reload NSImage.
         observe(.fbdDisplaysChanged) { [weak self] in
-            self?.statusItemController.refreshUI()
-        }
-        observe(.fbdDisplayUpdated) { [weak self] in
             self?.statusItemController.refreshUI()
         }
 
@@ -118,10 +126,13 @@ final class AppCore {
         observers.append(NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reconcileHTTPServer() }
+            Task { @MainActor in
+                self?.reconcileHTTPServer()
+                self?.reconcileDockPolicy()
+            }
         })
         let pollTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reconcileHTTPServer() }
+            Task { @MainActor in self?.reconcileHTTPServer() }
         }
         httpReconcileTimer = pollTimer
 
@@ -130,7 +141,7 @@ final class AppCore {
         // .fbdDisplayUpdated) — debounced so slider drags coalesce.
         observeOSD()
 
-        if IOAVServiceAPI.isAppleSilicon && IOAVServiceAPI.isRunningUnderRosetta && Settings.showRosettaWarning {
+        if IOAVServiceAPI.isRunningUnderRosetta && Settings.showRosettaWarning {
             log.warning("Running under Rosetta — DDC control is unavailable")
             NotificationCenter.default.post(name: .fbdRosettaWarningActive, object: nil)
         }
@@ -144,17 +155,34 @@ final class AppCore {
     /// it afterwards, and it re-checks the permanent setting before dropping back,
     /// so a brief icon cannot undo a deliberate one.
     private func applyDockPolicy() {
-        if Settings.showDockIcon {
+        lastShowDockIcon = Settings.showDockIcon
+        if lastShowDockIcon {
             NSApp.setActivationPolicy(.regular)
+            statusItemController.refreshUI()
             return
         }
         guard Settings.briefDockIconAtStartup else { return }
         NSApp.setActivationPolicy(.regular)
-        Task { @MainActor in
+        statusItemController.refreshUI()
+        Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Settings.showDockIcon else { return }
             NSApp.setActivationPolicy(.accessory)
+            self?.statusItemController.refreshUI()
         }
+    }
+
+    /// Apply changes to `Settings.showDockIcon` live so toggling it in Settings
+    /// takes effect immediately and keeps the status-item visibility guard in sync.
+    private func reconcileDockPolicy() {
+        let wantDock = Settings.showDockIcon
+        guard wantDock != lastShowDockIcon else { return }
+        lastShowDockIcon = wantDock
+        NSApp.setActivationPolicy(wantDock ? .regular : .accessory)
+        if wantDock {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        statusItemController.refreshUI()
     }
 
     // Tier 3/4 controller instances (owned here; UI/CLI create their own for one-shot use).
@@ -164,7 +192,7 @@ final class AppCore {
     let disconnect = DisconnectController()
     let layoutProtection = LayoutProtectionController()
     let edgeCrossing = EdgeCrossingController()
-    let edid = EDIDController()
+    let edid = EDIDController.shared
     let configProtection = ConfigProtectionController()
     let lockDim = LockDimController()
     /// Per-display event automation. Lives here so one instance owns the
@@ -177,11 +205,9 @@ final class AppCore {
     /// defaults changes).
     private var httpLastEnabled = false
     private var httpLastPort = 0
+    private var lastShowDockIcon = false
     private var httpReconcileTimer: Timer?
     let customOSD = CustomOSD()
-    let pip = PipStreamController()
-    let nightShift = NightShiftController()
-    let trueTone = TrueToneController()
 
     /// Debounced OSD show (100 ms) so a brightness-slider drag coalesces into
     /// a single HUD update instead of one per notification.
@@ -213,9 +239,15 @@ final class AppCore {
             guard let self else { return (500, HTTPJSON.error("app unavailable")) }
             return self.handleHTTP(method: method, path: path, body: body, headers: headers)
         }
-        if httpServer.start(port: UInt16(clamping: port), handler: handler) {
+        let onReady: (UInt16) -> Void = { boundPort in
+            Task { @MainActor in
+                guard Settings.httpServerEnabled, boundPort != 0 else { return }
+                Settings.httpServerActivePort = Int(boundPort)
+            }
+        }
+        if httpServer.start(port: UInt16(clamping: port), handler: handler, onReady: onReady) {
             // Prefer the configured port (listener.port may not be
-            // populated synchronously); ephemeral ports fall back to it.
+            // populated synchronously); ephemeral ports are updated via `onReady`.
             let published = port != 0 ? port : Int(self.httpServer.port)
             Settings.httpServerActivePort = published
             log.info("HTTP API listening on 127.0.0.1:\(self.httpServer.port)")
@@ -224,8 +256,7 @@ final class AppCore {
             // user should see it while they are switching the API on — not
             // have the first request time out because the prompt was blocking
             // the main actor.
-            let cache = self.apiTokenCache
-            Task.detached(priority: .utility) { cache.resolve() }
+            self.apiTokenCache.warmInBackground()
         } else {
             Settings.httpServerActivePort = 0
             log.error("HTTP API failed to start on port \(port)")
@@ -281,12 +312,20 @@ final class AppCore {
         // Brightness writes through the URL scheme require the same API token
         // as the HTTP surface, so a local drive-by cannot change displays
         // without the user's consent. Supply it as ?token=<httpAPIToken>.
-        let suppliedToken = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "token" })?.value
+        // Reject missing/empty tokens BEFORE touching Keychain so an
+        // unauthenticated drive-by link cannot trigger Keychain prompts.
+        guard let suppliedToken = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "token" })?.value,
+              !suppliedToken.isEmpty else {
+            log.error("fbd://brightness: missing token")
+            return
+        }
         let parts = url.pathComponents.filter { $0 != "/" }
         guard parts.count == 2,
               let id = UInt32(parts[0]),
-              let value = Double(parts[1]) else {
+              let value = Double(parts[1]),
+              value.isFinite,
+              (0...1).contains(value) else {
             // Path only: the query carries the API token.
             log.error("Malformed fbd://brightness URL path: \(url.path, privacy: .public)")
             return
@@ -302,7 +341,8 @@ final class AppCore {
             guard let self else { return }
             let expectedToken = await self.resolveTokenOffMain()
             guard APIToken.matches(suppliedToken, expectedToken) else {
-                self.log.error("fbd://brightness: missing or invalid token")
+                self.apiTokenCache.invalidateIfAllowed()
+                self.log.error("fbd://brightness: invalid token")
                 return
             }
             self.displayController.setBrightness(value, on: display)
@@ -399,33 +439,80 @@ final class AppCore {
 
     // MARK: - HTTP control API
 
-    /// HTTPServer handler entry point. Runs on the HTTP server's private queue
-    /// (off the main actor): parsing is pure, then the main-actor routing is
-    /// awaited with a semaphore so the synchronous handler API still replies.
+    /// Lock-protected box bridging the MainActor HTTP route task back to the
+    /// synchronous HTTPServer worker thread without a data race if the 5 s
+    /// timeout expires while the MainActor task is still completing.
+    private final class HTTPResponseBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var timedOut = false
+        private var response: (Int, String) = (500, HTTPJSON.error("internal error"))
+
+        func markTimedOut() {
+            lock.lock()
+            timedOut = true
+            lock.unlock()
+        }
+
+        var isTimedOut: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return timedOut
+        }
+
+        func store(_ value: (Int, String)) {
+            lock.lock()
+            response = value
+            lock.unlock()
+        }
+
+        func take() -> (Int, String) {
+            lock.lock()
+            defer { lock.unlock() }
+            return response
+        }
+    }
+
+    /// HTTPServer handler entry point. Runs on the HTTP server's concurrent
+    /// handler queue (off the main actor): parsing is pure, then the main-actor
+    /// routing is awaited with a semaphore so the synchronous handler API still replies.
     nonisolated private func handleHTTP(method: String, path: String, body: String?, headers: [String: String]) -> (Int, String) {
-        // The token is resolved HERE, on the HTTP server's own queue — never on
-        // the main actor. A Keychain access prompt blocks until the user
-        // answers it, and blocking the main actor would freeze the app (every
-        // request waits for the main actor, so they would all time out too).
-        let expectedToken = apiTokenCache.resolve()
+        // `/api/health` is unauthenticated — never touch Keychain for it.
+        // For authenticated routes, read from the non-blocking cache; on a cold
+        // miss kick off background resolution and fail closed immediately so a
+        // modal Keychain prompt cannot stall the HTTP server.
+        let expectedToken: String
+        if method.uppercased() == "GET" && path == "/api/health" {
+            expectedToken = ""
+        } else if let cached = apiTokenCache.peek() {
+            expectedToken = cached
+        } else {
+            apiTokenCache.warmInBackground()
+            return (401, HTTPJSON.error("unauthorized"))
+        }
+
         let semaphore = DispatchSemaphore(value: 0)
-        var response: (Int, String) = (500, HTTPJSON.error("internal error"))
-        Task { @MainActor [weak self] in
+        let box = HTTPResponseBox()
+        let task = Task { @MainActor [weak self] in
+            defer { semaphore.signal() }
+            guard !Task.isCancelled, !box.isTimedOut else { return }
             guard let self else {
-                response = (500, HTTPJSON.error("app unavailable"))
-                semaphore.signal()
+                box.store((500, HTTPJSON.error("app unavailable")))
                 return
             }
-            response = self.routeHTTP(method: method, path: path, body: body, headers: headers, expectedToken: expectedToken)
-            semaphore.signal()
+            box.store(self.routeHTTP(method: method, path: path, body: body, headers: headers, expectedToken: expectedToken))
         }
         if semaphore.wait(timeout: .now() + 5) == .timedOut {
+            box.markTimedOut()
+            task.cancel()
             return (503, #"{"error":"main actor busy"}"#)
         }
-        // A rejected token means the item was rotated or deleted behind our
-        // back: drop the cached copy so the next request reads the new one.
+        let response = box.take()
+        // A rejected token may mean the item was rotated or deleted behind our
+        // back: drop the cached copy (rate-limited so bad requests cannot spam
+        // Keychain IPC) and warm the replacement in the background.
         if response.0 == 401 {
-            apiTokenCache.invalidate()
+            apiTokenCache.invalidateIfAllowed()
+            apiTokenCache.warmInBackground()
         }
         return response
     }

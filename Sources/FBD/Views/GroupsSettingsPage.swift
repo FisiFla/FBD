@@ -4,6 +4,7 @@ import SwiftUI
 /// Display groups, their activation policy and their synchronisation filters.
 @MainActor
 struct GroupsSettingsPage: View {
+    @ObservedObject private var settingsObserver = SettingsObserver.shared
     @State private var controller = DisplayGroupsController()
     @State private var groups: [DisplayGroup] = []
     @State private var newGroupName = ""
@@ -137,7 +138,7 @@ struct GroupsSettingsPage: View {
         )
     }
 
-    private func label(for policy: GroupActivationPolicy) -> String {
+    private func label(for policy: GroupActivationPolicy) -> LocalizedStringKey {
         switch policy {
         case .always: return "Always"
         case .allMembersPresent: return "All members present"
@@ -147,7 +148,7 @@ struct GroupsSettingsPage: View {
         }
     }
 
-    private func policyCaption(_ policy: GroupActivationPolicy) -> String {
+    private func policyCaption(_ policy: GroupActivationPolicy) -> LocalizedStringKey {
         switch policy {
         case .always: return "The group is always active."
         case .allMembersPresent: return "The group is active only while every member is connected."

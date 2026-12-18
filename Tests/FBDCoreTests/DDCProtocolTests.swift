@@ -137,6 +137,9 @@ final class DDCProtocolTests: XCTestCase {
     func testValidateVCPReplyAcceptsAZeroMaximumForTheInputSource() {
         // The input source has no scale; some monitors report a maximum of zero.
         XCTAssertNil(DDC.validateVCPReply(vcpReply(code: 0x60, max: 0), expecting: 0x60))
+        // Discrete non-continuous codes (mute 0x8D, DPMS 0xD6) also legitimately report max 0.
+        XCTAssertNil(DDC.validateVCPReply(vcpReply(code: 0x8D, max: 0, current: 2), expecting: 0x8D))
+        XCTAssertNil(DDC.validateVCPReply(vcpReply(code: 0xD6, max: 0, current: 1), expecting: 0xD6))
     }
 
     func testParseVCPReplyRejectsAFrameThatOnlyPassesTheHeader() {
@@ -180,9 +183,20 @@ final class DDCProtocolTests: XCTestCase {
 
     // MARK: - Capabilities fragments
 
+    private func capabilitiesReply(offset: UInt16, payload: [UInt8]) -> Data {
+        let frame: [UInt8] = [
+            0x6E,
+            UInt8(0x80 | (payload.count + 3)),
+            0xE3,
+            UInt8(offset >> 8),
+            UInt8(offset & 0xFF),
+        ] + payload
+        return Data(frame + [DDC.replyChecksum(frame)])
+    }
+
     func testParseCapabilitiesFragmentExtractsOffsetAndPayload() {
         let payload = Array("(vcp(10".utf8)
-        let reply = Data([0x6E, UInt8(0x80 | (payload.count + 3)), 0xE3, 0x00, 0x20] + payload + [0x00])
+        let reply = capabilitiesReply(offset: 0x20, payload: payload)
 
         let fragment = DDC.parseCapabilitiesFragment(reply)
 
@@ -191,15 +205,23 @@ final class DDCProtocolTests: XCTestCase {
     }
 
     func testParseCapabilitiesFragmentEmptyPayloadMarksEnd() {
-        let fragment = DDC.parseCapabilitiesFragment(Data([0x6E, 0x83, 0xE3, 0x00, 0x40, 0x00]))
+        let fragment = DDC.parseCapabilitiesFragment(capabilitiesReply(offset: 0x40, payload: []))
 
         XCTAssertEqual(fragment?.payload, [])
     }
 
-    func testParseCapabilitiesFragmentRejectsWrongOpcodeAndTruncation() {
+    func testParseCapabilitiesFragmentRejectsWrongOpcodeSignatureChecksumAndTruncation() {
         XCTAssertNil(DDC.parseCapabilitiesFragment(Data([0x6E, 0x88, 0x02, 0x00, 0x10, 0x00])))
         XCTAssertNil(DDC.parseCapabilitiesFragment(Data([0x6E, 0x90, 0xE3, 0x00, 0x00, 0x41])))
         XCTAssertNil(DDC.parseCapabilitiesFragment(Data([0x6E, 0x83])))
+        // Bad signature
+        var badSig = [UInt8](capabilitiesReply(offset: 0, payload: Array("vcp".utf8)))
+        badSig[0] = 0x00
+        XCTAssertNil(DDC.parseCapabilitiesFragment(Data(badSig)))
+        // Bad checksum
+        var badChk = [UInt8](capabilitiesReply(offset: 0, payload: Array("vcp".utf8)))
+        badChk[badChk.count - 1] ^= 0xFF
+        XCTAssertNil(DDC.parseCapabilitiesFragment(Data(badChk)))
     }
 
     // MARK: - Capabilities text

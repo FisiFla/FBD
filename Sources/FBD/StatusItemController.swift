@@ -24,10 +24,13 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     private var escapeMonitor: Any?
     /// Closes the panel on a click in another app; installed only while it is visible.
     private var outsideClickMonitor: Any?
+    /// Closes the panel on a click inside another FBD window (e.g. Settings).
+    private var localOutsideClickMonitor: Any?
     /// Coalesces content-size changes into one resize per runloop turn.
     private var fitScheduled = false
     /// Right-click context menu (left-click toggles the panel).
     private var contextMenu: NSMenu?
+    private var showToggleMenuItem: NSMenuItem?
 
     /// Gap between the status item and the panel's top edge.
     private static let anchorGap: CGFloat = 6
@@ -69,6 +72,13 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         center.addObserver(self, selector: #selector(closeFromNotification(_:)), name: .fbdOpenSettings, object: nil)
         // Settings is where the status item's icon and visibility are edited.
         center.addObserver(self, selector: #selector(settingsClosed(_:)), name: .fbdSettingsClosed, object: nil)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
+        if let localOutsideClickMonitor { NSEvent.removeMonitor(localOutsideClickMonitor) }
     }
 
     /// The panel's backdrop: system glass where this macOS has it (and glass isn't disabled),
@@ -161,6 +171,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         let showItem = NSMenuItem(title: NSLocalizedString("Show FBD", comment: ""), action: #selector(togglePanel(_:)), keyEquivalent: "")
         showItem.target = self
         menu.addItem(showItem)
+        showToggleMenuItem = showItem
         let settingsItem = NSMenuItem(title: NSLocalizedString("Settings…", comment: ""), action: #selector(openSettings(_:)), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
@@ -206,7 +217,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         statusItem.isVisible = MenuBarIconPolicy.isStatusItemVisible(
             hideWhenSingleDisplay: Settings.hideMenuBarIconWhenSingleDisplay,
             hasExternalDisplay: DisplayController.shared.displays.contains { !$0.isBuiltin },
-            showDockIcon: Settings.showDockIcon
+            showDockIcon: NSApp.activationPolicy() == .regular
         )
     }
 
@@ -217,6 +228,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         // Shift, True Tone, Keep Awake; virtual-screen and group counts) before sizing it.
         model.refreshToggles()
         model.refreshCounts()
+        SystemVolumeController.shared.refresh()
         if let frame = anchoredFrame() {
             panel.setFrame(frame, display: false)
         } else {
@@ -234,17 +246,32 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     }
 
     private func installOutsideClickMonitor() {
-        guard outsideClickMonitor == nil else { return }
-        // Global monitors only see events bound for other apps: clicks on the status item and
-        // inside the panel stay with their own handlers.
-        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in self?.closePanel() }
+        if outsideClickMonitor == nil {
+            // Global monitors only see events bound for other apps: clicks on the status item and
+            // inside the panel stay with their own handlers.
+            outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                Task { @MainActor in self?.closePanel() }
+            }
+        }
+        if localOutsideClickMonitor == nil {
+            // Local monitor closes the popover when clicking inside another FBD
+            // window (such as Settings) while the popover is open.
+            localOutsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, self.panel.isVisible else { return event }
+                let statusWindow = self.statusItem.button?.window
+                if event.window !== self.panel && event.window !== statusWindow {
+                    self.closePanel()
+                }
+                return event
+            }
         }
     }
 
     private func removeOutsideClickMonitor() {
         if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
         outsideClickMonitor = nil
+        if let localOutsideClickMonitor { NSEvent.removeMonitor(localOutsideClickMonitor) }
+        localOutsideClickMonitor = nil
     }
 
     // MARK: - Actions
@@ -281,6 +308,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
 
     private func showContextMenu() {
         guard let button = statusItem.button, let contextMenu else { return }
+        showToggleMenuItem?.title = NSLocalizedString(panel.isVisible ? "Hide FBD" : "Show FBD", comment: "")
         contextMenu.popUp(
             positioning: nil,
             at: NSPoint(x: 0, y: button.bounds.height + 4),

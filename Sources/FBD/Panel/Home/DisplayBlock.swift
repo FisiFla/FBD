@@ -7,10 +7,10 @@ import SwiftUI
 struct DisplayBlock: View {
     @ObservedObject var model: PanelModel
     @ObservedObject var display: Display
+    @ObservedObject private var settings = SettingsObserver.shared
 
     @State private var isHovering = false
     @State private var confirmingDisable = false
-    @State private var volume: Double?
     @State private var pendingVolumeWrite: DispatchWorkItem?
 
     /// "2560 × 1440 · 60 Hz"; the refresh part is dropped when unknown.
@@ -32,11 +32,11 @@ struct DisplayBlock: View {
             BrightnessSliderView(
                 display: display, accessibilityIdentifier: "home.brightness.\(display.id)", showsReadout: false
             )
-            if model.showsVolume(for: display), let current = volume {
+            if model.showsVolume(for: display), let current = model.volumeLevels[display.id] {
                 FDBSlider(
                     value: Binding(
                         get: { current },
-                        set: { volume = $0; scheduleVolumeWrite($0) }
+                        set: { model.volumeLevels[display.id] = $0; scheduleVolumeWrite($0) }
                     ),
                     in: 0...1,
                     accessibilityLabel: String(localized: "Volume for \(display.name)"),
@@ -55,9 +55,6 @@ struct DisplayBlock: View {
         .fbdDisableDisplayConfirmation(isPresented: $confirmingDisable, display: display)
         .onAppear {
             model.probeVolume(for: display)
-            if display.ddcAvailable {
-                DisplayController.shared.readDDCState(for: display) { volume = $0.volume }
-            }
         }
     }
 

@@ -167,7 +167,15 @@ final class DisplayAutomationTests: XCTestCase {
             AutomationCommand.invocation(kind: .url, payload: "shortcuts://run-shortcut?name=X")
         )
         XCTAssertEqual(invocation.executable, "/usr/bin/open")
-        XCTAssertEqual(invocation.arguments, ["shortcuts://run-shortcut?name=X"])
+        XCTAssertEqual(invocation.arguments, ["--", "shortcuts://run-shortcut?name=X"])
+    }
+
+    func testURLInvocationRejectsUnsafeSchemesAndFlags() {
+        XCTAssertNil(AutomationCommand.invocation(kind: .url, payload: "file:///System/Applications/Calculator.app"))
+        XCTAssertNil(AutomationCommand.invocation(kind: .url, payload: "-a /Applications/Terminal.app"))
+        XCTAssertNil(AutomationCommand.invocation(kind: .url, payload: "/etc/passwd"))
+        XCTAssertNil(AutomationCommand.invocation(kind: .url, payload: "javascript:alert(1)"))
+        XCTAssertNil(AutomationCommand.invocation(kind: .url, payload: "https://example.com/\n--bad"))
     }
 
     func testEnvironmentDescribesTheTrigger() {
@@ -187,9 +195,11 @@ final class DisplayAutomationTests: XCTestCase {
     func testEnvironmentSanitisesUntrustedDisplayName() {
         let environment = AutomationCommand.environment(
             event: .displayConnected,
-            displayName: "Evil\"; rm -rf ~ #$(id)`x`\n LG-27 (UHD_1.0)"
+            displayName: "Evil\"; rm -rf ~ #$(id)`x`\n LG-27 (UHD_1.0)",
+            displayIdentityKey: "1234;id\n5678"
         )
         XCTAssertEqual(environment["FBD_DISPLAY_NAME"], "Evil__ rm -rf _ __(id)_x__ LG-27 (UHD_1.0)")
+        XCTAssertEqual(environment["FBD_DISPLAY_IDENTITY"], "1234_id_5678")
     }
 
     func testEnvironmentOmitsAbsentDisplayFields() {

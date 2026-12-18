@@ -6,7 +6,7 @@ CONFIG = release
 # CI/release set STRICT_UNIVERSAL=1 so a failed universal build fails the job
 # instead of silently shipping a native-only binary.
 STRICT_UNIVERSAL ?= 0
-UNIVERSAL_LOG ?= /tmp/fbd-universal.log
+UNIVERSAL_LOG ?= build/universal.log
 APP_BUNDLE = build/FBD.app
 
 .PHONY: all build test app clean run bump-version ui-smoke
@@ -63,10 +63,24 @@ app:
 		[ -d "$$lproj" ] || continue; \
 		cp -R "$$lproj" $(APP_BUNDLE)/Contents/Resources/; \
 	done
-	@# Sign inside-out: nested code first, the bundle last. Signing the app and
-	@# then the framework invalidates the app's seal — `codesign --verify` then
-	@# reports "nested code is modified or invalid", and notarization would fail.
+	@# Sign inside-out: nested Sparkle helpers/XPCs first, then Sparkle.framework,
+	@# then FBD.app last. Signing the app before nested bundles invalidates the
+	@# seal (`codesign --verify` reports "nested code is modified or invalid").
 	@if [ -d $(APP_BUNDLE)/Contents/Frameworks/Sparkle.framework ]; then \
+		SF="$(APP_BUNDLE)/Contents/Frameworks/Sparkle.framework/Versions/B"; \
+		for xpc in "$$SF"/XPCServices/*.xpc; do \
+			[ -d "$$xpc" ] || continue; \
+			codesign --force --sign - "$$xpc" >/dev/null 2>&1 \
+				|| echo "warning: ad-hoc codesign of $$xpc failed"; \
+		done; \
+		if [ -f "$$SF/Autoupdate" ]; then \
+			codesign --force --sign - "$$SF/Autoupdate" >/dev/null 2>&1 \
+				|| echo "warning: ad-hoc codesign of Sparkle Autoupdate failed"; \
+		fi; \
+		if [ -d "$$SF/Updater.app" ]; then \
+			codesign --force --sign - "$$SF/Updater.app" >/dev/null 2>&1 \
+				|| echo "warning: ad-hoc codesign of Sparkle Updater.app failed"; \
+		fi; \
 		codesign --force --sign - $(APP_BUNDLE)/Contents/Frameworks/Sparkle.framework >/dev/null 2>&1 \
 			|| echo "warning: ad-hoc codesign of Sparkle.framework failed"; \
 	fi

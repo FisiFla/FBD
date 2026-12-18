@@ -140,8 +140,26 @@ final class HiDPIOverrideCommandTests: XCTestCase {
         let path = HiDPIOverrideCommand.overridePath(vendor: vendor, product: product, serial: serial)
 
         let command = HiDPIOverrideCommand.remove(path: path)
+        let numericCommand = HiDPIOverrideCommand.remove(vendor: vendor, product: product, serial: serial)
 
         XCTAssertTrue(command.contains("/bin/rm -f '\(path)'"))
+        XCTAssertEqual(command, numericCommand)
+    }
+
+    func testRemovePathRejectsOutsideOverrideRootsAndInjection() {
+        let outside = HiDPIOverrideCommand.remove(path: "/etc/hosts")
+        XCTAssertFalse(outside.contains("/bin/rm"))
+        XCTAssertTrue(outside.contains("/usr/bin/false"))
+
+        let traversal = HiDPIOverrideCommand.remove(
+            path: "/Library/Displays/Contents/Resources/Overrides/../../../etc/passwd"
+        )
+        XCTAssertFalse(traversal.contains("/bin/rm"))
+
+        let injected = HiDPIOverrideCommand.remove(
+            path: "/Library/Displays/Contents/Resources/Overrides/x'; id; '"
+        )
+        XCTAssertFalse(injected.contains("/bin/rm"))
     }
 
     // MARK: - The plist
@@ -182,10 +200,10 @@ final class HiDPIOverrideCommandTests: XCTestCase {
 
     // MARK: - The AppleScript literal
 
-    func testAppleScriptLiteralEscapesBackslashesAndQuotes() {
-        let escaped = HiDPIOverrideCommand.appleScriptLiteral(#"a\b"c"#)
+    func testAppleScriptLiteralEscapesBackslashesQuotesAndControlChars() {
+        let escaped = HiDPIOverrideCommand.appleScriptLiteral("a\\b\"c\rd\te\0f")
 
-        XCTAssertEqual(escaped, #"a\\b\"c"#)
+        XCTAssertEqual(escaped, "a\\\\b\\\"c\\rd\\tef")
     }
 
     func testAppleScriptLiteralLeavesPlainTextAlone() {

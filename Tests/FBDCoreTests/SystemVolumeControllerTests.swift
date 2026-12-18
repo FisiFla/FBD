@@ -123,6 +123,8 @@ final class SystemVolumeControllerTests: XCTestCase {
         XCTAssertEqual(SystemVolumeController.clamped(0.5), 0.5)
         XCTAssertEqual(SystemVolumeController.clamped(-3), 0)
         XCTAssertEqual(SystemVolumeController.clamped(7), 1)
+        XCTAssertEqual(SystemVolumeController.clamped(.nan), 0)
+        XCTAssertEqual(SystemVolumeController.clamped(.infinity), 0)
     }
 
     // MARK: - The non-blocking property
@@ -260,6 +262,16 @@ final class SystemVolumeControllerTests: XCTestCase {
         subject.setMuted(true)
         subject.set(0.5)
         XCTAssertFalse(subject.isMuted)
+    }
+
+    func testSettingZeroVolumeKeepsMuteIntact() async {
+        let hal = FakeHAL()
+        let subject = await refreshed(hal)
+        subject.setMuted(true)
+        await waitUntil { hal.isMuted(42) == true }
+        subject.set(0)
+        await waitUntil { hal.writes > 0 }
+        XCTAssertEqual(hal.isMuted(42), true, "setting volume to 0 must not unmute")
     }
 
     func testMuteIsRefusedOnADeviceWithNoVolumeControlToo() async {

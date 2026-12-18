@@ -153,6 +153,29 @@ final class LUTCubeTests: XCTestCase {
         }
     }
 
+    func testRejectsInvertedAndNonFiniteDomain() {
+        let inverted = "LUT_3D_SIZE 2\nDOMAIN_MIN 2 2 2\nDOMAIN_MAX 1 1 1\n" + body(size: 2)
+        XCTAssertThrowsError(try LUTCubeParser.parse(inverted)) { error in
+            guard case .invalidDomain = (error as? LUTCubeError) else {
+                return XCTFail("expected invalidDomain, got \(error)")
+            }
+        }
+        let nonFinite = "LUT_3D_SIZE 2\nDOMAIN_MIN 0 nan 0\nDOMAIN_MAX 1 1 1\n" + body(size: 2)
+        XCTAssertThrowsError(try LUTCubeParser.parse(nonFinite)) { error in
+            guard case .invalidDomain = (error as? LUTCubeError) else {
+                return XCTFail("expected invalidDomain, got \(error)")
+            }
+        }
+    }
+
+    func testRejectsFloatOverflowComponent() {
+        XCTAssertThrowsError(try LUTCubeParser.parse("LUT_3D_SIZE 2\n0 0 1e308")) { error in
+            guard case .invalidValue = (error as? LUTCubeError) else {
+                return XCTFail("expected invalidValue, got \(error)")
+            }
+        }
+    }
+
     func testRejectsMalformedDomainLine() {
         XCTAssertThrowsError(try LUTCubeParser.parse("LUT_3D_SIZE 2\nDOMAIN_MIN 0 0\n" + body(size: 2))) { error in
             guard case .invalidDomain = (error as? LUTCubeError) else {

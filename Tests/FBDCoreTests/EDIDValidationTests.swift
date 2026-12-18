@@ -71,6 +71,22 @@ final class EDIDValidationTests: XCTestCase {
         XCTAssertTrue(reason!.contains("checksum"), reason!)
     }
 
+    func testBadExtensionBlockChecksumRejected() {
+        let edid = makeEDID(blocks: 2) { bytes in bytes[128 + 10] &+= 1 }
+        let reason = EDIDValidation.validate(edid)
+        XCTAssertNotNil(reason)
+        XCTAssertTrue(reason!.contains("checksum"), reason!)
+    }
+
+    func testMismatchedExtensionCountRejected() {
+        let edid = makeEDID(blocks: 2) { bytes in
+            bytes[126] = 0
+            let sum = bytes[0..<127].reduce(0) { ($0 + Int($1)) & 0xFF }
+            bytes[127] = UInt8((0x100 - sum) & 0xFF)
+        }
+        XCTAssertNotNil(EDIDValidation.validate(edid))
+    }
+
     // MARK: - Round-trip through the persistence gate
 
     func testSaveOverrideRejectsInvalidEDID() {

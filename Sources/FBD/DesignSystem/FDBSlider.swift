@@ -95,7 +95,12 @@ struct FDBSlider: View {
 
     private var thumb: some View {
         thumbBody
-            .overlay(Capsule().stroke(Color.black.opacity(0.08), lineWidth: 1))
+            .overlay(
+                Capsule().stroke(
+                    isFocused ? Color.accentColor : Color.black.opacity(0.08),
+                    lineWidth: isFocused ? 2 : 1
+                )
+            )
             .shadow(color: .black.opacity(0.18), radius: isDragging ? 3 : 2, y: isDragging ? 1.5 : 1)
             .frame(width: Self.thumbWidth, height: Self.thumbHeight)
             .scaleEffect(thumbScale)

@@ -1,6 +1,7 @@
 import AppKit
 import FBDCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Full-screen software filter controls (contrast / saturation / gamma /
 /// color temperature / invert / sharpening / geometry / 3D LUT). Shown under a
@@ -19,6 +20,9 @@ struct FilterControlsView: View {
     var body: some View {
         filterControls
             .onAppear {
+                // Hydrate from any active overlay filter so reopening the view
+                // shows the current parameters instead of resetting to neutral.
+                filterParams = DisplayController.shared.activeScreenFilter(for: display) ?? .neutral
                 // Persisted per display; 0 (the default, for any display the
                 // user never touched) spawns no mask at all.
                 cornerRadius = Settings.cornerRadius(for: display.identityKey)
@@ -142,13 +146,17 @@ struct FilterControlsView: View {
     }
 
     private func chooseLUT() {
+        NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .plainText]
         panel.message = String(localized: "Choose a .cube 3D LUT")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        filterParams.lutPath = url.path
-        applyScreenFilter()
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            filterParams.lutPath = url.path
+            applyScreenFilter()
+        }
     }
 
     /// Switches and sliders take the list rows' inset so they line up with the row chips.
@@ -157,6 +165,7 @@ struct FilterControlsView: View {
             Toggle("Apply to Display", isOn: filterActiveBinding)
                 .toggleStyle(.fbdTrailingSwitch)
                 .controlSize(.small)
+                .disabled(filterParams.isNeutral)
                 .padding(.horizontal, FBDTheme.spacingM)
             Slider(value: filterContrast, in: 0.5...2, step: 0.05) {
                 Text("Contrast")

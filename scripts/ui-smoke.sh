@@ -18,7 +18,7 @@
 # Exit 0 = all steps passed; 1 = any step failed (details printed).
 
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 STATUS_X_OVERRIDE=""
 if [ "${1:-}" = "--status-x" ]; then
@@ -108,11 +108,14 @@ fi
 
 # --- 2. Brightness slider exists and drives the display -----------------------
 step "home brightness slider changes brightness"
-SLIDER=$("$DRIVER" ax-id home.brightness. 2>/dev/null) || SLIDER=""
-if [ -z "$SLIDER" ]; then
+SLIDER_MATCH=$("$DRIVER" ax-id-match home.brightness. 2>/dev/null) || SLIDER_MATCH=""
+if [ -z "$SLIDER_MATCH" ]; then
     bad "home.brightness.* not found via AX"
 else
-    BEFORE=$(swift run --disable-sandbox fbdcli brightness 1 2>/dev/null | tail -1 | tr -dc '0-9.')
+    SLIDER_ID="${SLIDER_MATCH%% *}"
+    SLIDER="${SLIDER_MATCH#* }"
+    DISPLAY_ID="${SLIDER_ID#home.brightness.}"
+    BEFORE=$(swift run --disable-sandbox fbdcli brightness "$DISPLAY_ID" 2>/dev/null | tail -1 | tr -dc '0-9.')
     IFS=, read -r SX SY SW SH <<<"$SLIDER"
     # Click at 85% of the track, then 15% if that barely moved — the check is
     # "a click changes the brightness", so pick the end that guarantees movement.
@@ -121,17 +124,17 @@ else
     for FRAC in 85 15; do
         "$DRIVER" click "$((SX + SW * FRAC / 100))" "$((SY + SH / 2))" >/dev/null
         sleep 2
-        AFTER=$(swift run --disable-sandbox fbdcli brightness 1 2>/dev/null | tail -1 | tr -dc '0-9.')
+        AFTER=$(swift run --disable-sandbox fbdcli brightness "$DISPLAY_ID" 2>/dev/null | tail -1 | tr -dc '0-9.')
         DELTA=$(awk -v a="$BEFORE" -v b="$AFTER" 'BEGIN { d = a - b; if (d < 0) d = -d; printf "%.1f", d }')
         if awk -v d="$DELTA" 'BEGIN { exit !(d > 5) }'; then break; fi
     done
     if awk -v d="$DELTA" 'BEGIN { exit !(d > 5) }'; then
         ok
         # Restore the original brightness and let the debounced write settle.
-        swift run --disable-sandbox fbdcli brightness 1 "$BEFORE" >/dev/null 2>&1
+        swift run --disable-sandbox fbdcli brightness "$DISPLAY_ID" "$BEFORE" >/dev/null 2>&1
         sleep 2
     else
-        bad "brightness moved $DELTA% (before=$BEFORE after=$AFTER)"
+        bad "brightness moved $DELTA% (display=$DISPLAY_ID before=$BEFORE after=$AFTER)"
     fi
 fi
 

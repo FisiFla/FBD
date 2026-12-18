@@ -5,6 +5,67 @@ Versioning: semver from 1.0.0 (the first release with an update feed).
 
 ## [Unreleased]
 
+### Security
+- **Keychain fail-closed reads (`SecretStore`, `Settings`, `AutomationSeal`):** distinguished
+  `.notFound` from `.unavailable(OSStatus)` so denied or locked Keychain reads fail closed instead
+  of silently regenerating/overwriting existing API tokens or automation sealing keys, and never
+  return unpersisted plaintext `UserDefaults` secrets.
+- **HTTP server & router hardening (`HTTPServer`, `HTTPRouter`, `AppCore`, `APIToken`):**
+  rejected duplicate `Host`/`Origin`/`Content-Length` headers, `Transfer-Encoding`, negative or
+  invalid `Content-Length`, empty `Origin` headers, and premature EOF truncated bodies; capped
+  header size (16 KB) and total request duration (15 s); dispatched request handlers onto a
+  concurrent queue; eliminated strict `NSNumber` Bool↔Number coercion and unbounded dimensions in
+  `HTTPRouter`; tightened `X-FBD-Signature` future clock skew to 2 s; bypassed Keychain lookup on
+  `GET /api/health` and rate-limited 401 cache invalidation; validated `fbd://brightness` tokens
+  before Keychain lookup and enforced finite `0...1` values.
+- **Automation, HiDPI, LUT & network hardening:** validated URL automation payloads to
+  `http`/`https`/`shortcuts` passed after `--` to `/usr/bin/open`; sanitised
+  `FBD_DISPLAY_IDENTITY`; bounded subprocess stdout/stderr reads incrementally; restricted
+  `HiDPIOverrideCommand.remove(path:)` to override roots (plus numeric-only `remove(vendor:product:serial:)`)
+  and hardened `appleScriptLiteral` against control characters; switched `LUTCubeParser` to
+  single-fd `open` + `fstat` (`S_IFREG`) with strict finite/ordered domain checks; hardened
+  `NetworkDeviceRegistry.validatedHost` via `inet_pton` rejecting loopback, unspecified, link-local
+  metadata, and malformed bracketed hosts; stored LG webOS client keys per host and only after
+  pairing succeeds.
+
+### Fixed
+- **Private API & FFI ABI fixes (`CPrivateAPI`, `FBDCore/PrivateAPI`):** fixed ABI-corrupting
+  declarations for `SLSGetDisplayModeMinRefreshRate` (3-arg `CGError` + `float *`),
+  `SLSSetDisplayRotation` (2-arg), `SLSDisplaySetUnderscan` (`CGError` + `float`),
+  `SLSDisplaySetPresetData` (`CGError`), `SLSDisplayGetActivePresetIndex` (1-arg),
+  `IODPDeviceCreateWithService` (2-arg `CFAllocatorRef` + `CFRelease`), and
+  `DisplayServices*RegisterForBrightnessChangeNotifications` (`void *observer`); replaced dead
+  `VirtualDisplay.framework` declarations with `CoreGraphics.framework` ObjC runtime shims;
+  removed dead `IOMobileFramebuffer` linkage; fixed `BOOL` casts, `dispatch_once` thread-safe
+  `dlopen`, `VirtualDisplayHandle` `NSError` bridging & lifecycle locking, `IOAVServiceAPI`
+  inverted Rosetta check & `withExtendedLifetime` handle safety, and `CGSAPI.displayList()`
+  empty-list query.
+- **Core controllers & Metal rendering:** fixed `CombinedBrightness.get(for:)` continuity across
+  the hardware ceiling and `dimRoute` scale mismatch; fixed `EDIDParser` VESA 1.4 chromaticity
+  byte offsets (bytes 25–34) and `EDIDValidation` extension block checksums; fixed
+  `OverlayController` window double-free (`isReleasedWhenClosed = false`), corner-mask tracking
+  across display moves, `boost_frag` invert-after-unsharp ordering, 3-vertex fullscreen triangle,
+  `PipStreamController` 6-vertex quad & `@MainActor` renderer, and `SCStream` stop-mid-start
+  leaks; fixed `HotkeyController` coordinate space & coalesced volume queue; fixed `DDCController`
+  deferred-write cache invalidation & capabilities fragment checksum validation; fixed
+  `LayoutProtectionController` infinite reconfiguration loop, `CursorContainment` orthogonal
+  clamping & multi-display overlap, `EdgeCrossingMath` stacked natural crossings,
+  `SystemVolumeController` stale async generation races, `LockDimController` immediate restore on
+  exit, `DisplayGroupsController` source ceiling & orphaned key cleanup, and `NaN` clamping guards.
+- **App UI, Sparkle updater, AppIntents & scripts:** retained `AppDelegate` across
+  `NSApplicationMain`; moved `UpdaterController` into the `FBD` target where Sparkle is linked;
+  fixed live Dock policy updates and status-item stranding guard; removed `.fbdDisplayUpdated`
+  full-reload and 4× DDC-read churn during brightness drags; made Automation approval and manual
+  runs asynchronous with full untruncated payload visibility; hydrated `FilterControlsView` on
+  appear with async `.cube` `NSOpenPanel`; fixed 21 unlocalized Settings strings
+  (`LocalizedStringKey` return types) and SwiftUI state-sync gaps; fixed `FDBSlider`
+  Reduce Motion focus indicator, `FBDNoticeBanner` VoiceOver dismissibility, and `FBDToggleTile`
+  duplicate announcement; fixed `ApplyDisplayImageAdjustmentIntent` neutral temperature default
+  (`1.0`), `SwitchDisplayInputIntent` rejecting `0`, and cold-start `DisplayEntity` refresh; added
+  `NSLocalNetworkUsageDescription` and `NSAppleEventsUsageDescription` to `Info.plist`; signed
+  nested Sparkle helpers inside-out in `Makefile`; fixed `scripts/ddc-smoke.sh` restore read-back,
+  `scripts/ui-smoke.sh` dynamic display ID, and `scripts/UIDriver.swift` force-unwraps.
+
 ## [2.1.5] - 2026-11-15
 
 ### Security

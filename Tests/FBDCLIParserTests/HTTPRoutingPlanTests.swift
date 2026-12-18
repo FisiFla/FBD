@@ -268,4 +268,10 @@ final class HTTPRoutingPlanTests: XCTestCase {
             "fbdcli: display: unknown action 'off' (expected disconnect or reconnect)"
         )
     }
+
+    func testInvalidDisplayIDIsRejectedBeforePathConstruction() {
+        XCTAssertNotNil(failureMessage(.brightness, ["../health"]))
+        XCTAssertNotNil(failureMessage(.info, ["1/extra"]))
+        XCTAssertNotNil(failureMessage(.modes, ["not-a-number"]))
+    }
 }

@@ -48,7 +48,7 @@ struct KeyboardSettingsPage: View {
         )
     }
 
-    private func label(for target: KeyboardControlTarget) -> String {
+    private func label(for target: KeyboardControlTarget) -> LocalizedStringKey {
         switch target {
         case .mouseScreen: return "Screen with the mouse pointer"
         case .focusedScreen: return "Screen with the window in focus"
@@ -57,7 +57,7 @@ struct KeyboardSettingsPage: View {
         }
     }
 
-    private func caption(for target: KeyboardControlTarget) -> String {
+    private func caption(for target: KeyboardControlTarget) -> LocalizedStringKey {
         switch target {
         case .mouseScreen: return "Keys adjust the display under the pointer."
         case .focusedScreen: return "Keys adjust the display showing the focused window."

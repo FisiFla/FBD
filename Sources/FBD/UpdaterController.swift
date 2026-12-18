@@ -6,22 +6,24 @@ import Sparkle
 
 private let log = Logger(subsystem: "dev.fisifla.fbd", category: "Updater")
 
-/// Sparkle auto-update integration (optional). Only active when:
-/// - the app runs from a signed .app bundle, and
-/// - Settings.updateFeedURL is non-empty (a release appcast must exist).
-public final class UpdaterController {
-    public static let shared = UpdaterController()
+/// Sparkle auto-update integration (optional). Lives in the `FBD` app target
+/// (where `Sparkle` is linked) and activates only when:
+/// - the app runs from the `dev.fisifla.fbd` `.app` bundle, and
+/// - `SUFeedURL` is configured in `Info.plist`.
+@MainActor
+final class UpdaterController {
+    static let shared = UpdaterController()
 
     #if canImport(Sparkle)
     private var updater: SPUStandardUpdaterController?
     #endif
 
-    public init() {}
+    init() {}
 
     /// Start checking for updates (once per launch, delayed). No-op when
-    /// unbundled or no SUFeedURL is configured in Info.plist (Sparkle 2.9+
-    /// reads the feed URL from the bundle; it is not settable at runtime).
-    public func start() {
+    /// unbundled or no `SUFeedURL` is configured in `Info.plist` (Sparkle 2.6+
+    /// reads the feed URL and public EdDSA key from the bundle).
+    func start() {
         #if canImport(Sparkle)
         guard Bundle.main.bundleIdentifier == "dev.fisifla.fbd",
               let feed = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
@@ -41,7 +43,7 @@ public final class UpdaterController {
     }
 
     /// Check for updates now (menu item).
-    public func checkForUpdates() {
+    func checkForUpdates() {
         #if canImport(Sparkle)
         updater?.checkForUpdates(nil)
         #endif

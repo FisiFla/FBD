@@ -37,7 +37,7 @@
 "Disable display" = "停用显示器";
 "Re-enable display" = "重新启用显示器";
 "Display will go dark until re-enabled." = "显示器将黑屏，直至重新启用。";
-"Arrange displays from the Settings per-display tab" = "请在「设置」的每个显示器标签页中排列显示器";
+"Arrange displays in Settings → Displays" = "请在「设置」→「显示器」中排列显示器";
 
 /* 分区 */
 "Display Groups" = "显示器组";
@@ -270,6 +270,7 @@
 "Clear LUT" = "清除 LUT";
 "Automation" = "自动化";
 "Shell command" = "Shell 命令";
+"Notification message" = "通知内容";
 "URL" = "URL";
 "Event" = "事件";
 "Enabled" = "已启用";
@@ -341,7 +342,7 @@
 "Color Profile" = "色彩描述文件";
 "Could not read EDID for this display" = "无法读取这台显示器的 EDID";
 "DDC control is unavailable under Rosetta — run FBD natively (arm64) for full functionality." = "DDC 控制在 Rosetta 下不可用——请以原生（arm64）方式运行 FBD 以获得完整功能。";
-"DDC input source (VCP 0x60), 1–15" = "DDC 输入源（VCP 0x60），1–15";
+"DDC input source (VCP 0x60), e.g. 15 = DP1, 17 = HDMI1, 27 = USB-C" = "DDC 输入源（VCP 0x60），例如 15 = DP1、17 = HDMI1、27 = USB-C";
 "Delete this group?" = "要删除此分组吗？";
 "Disable" = "停用";
 "Disconnect" = "断开";
@@ -356,7 +357,7 @@
 "Failed to apply override" = "应用覆盖失败";
 "Failed to restore factory EDID" = "恢复出厂 EDID 失败";
 "Failed — EDID override requires Apple Silicon" = "失败——EDID 覆盖需要 Apple 芯片";
-"Manual override: a raw DDC input source (VCP 0x60) between 1 and 15" = "手动覆盖：1 到 15 之间的原始 DDC 输入源（VCP 0x60）";
+"Manual override: raw DDC input source (VCP 0x60), e.g. 15 = DP1, 17 = HDMI1, 27 = USB-C" = "手动覆盖：原始 DDC 输入源（VCP 0x60），例如 15 = DP1、17 = HDMI1、27 = USB-C";
 "More options" = "更多选项";
 "Name" = "名称";
 "No current resolution to record." = "没有可记录的当前分辨率。";
@@ -376,6 +377,7 @@
 "Set as Main Display" = "设为主显示器";
 "Settings…" = "设置…";
 "Show FBD" = "显示 FBD";
+"Hide FBD" = "隐藏 FBD";
 "Show in Settings" = "在设置中显示";
 "Stop PiP / Stream" = "停止画中画/串流";
 "Switch between the HiDPI and standard variant of the current resolution" = "在当前分辨率的 HiDPI 与标准版本之间切换";

@@ -108,6 +108,8 @@ final class SettingsTests: XCTestCase {
     // MARK: - Persisted model round-trips
 
     func testVirtualScreenConfigsRoundtrip() {
+        let previous = Settings.loadVirtualScreens()
+        defer { Settings.saveVirtualScreens(previous) }
         let configs = [
             VirtualScreenConfig(
                 id: "A", name: "Alpha", width: 1920, height: 1080,
@@ -118,7 +120,6 @@ final class SettingsTests: XCTestCase {
                 refreshRate: 120, isHDR: false, autoConnect: false
             ),
         ]
-        defer { Settings.saveVirtualScreens([]) }
 
         Settings.saveVirtualScreens(configs)
         XCTAssertEqual(Settings.loadVirtualScreens(), configs)
@@ -128,11 +129,12 @@ final class SettingsTests: XCTestCase {
     }
 
     func testLayoutAnchorsRoundtrip() {
+        let previous = Settings.loadLayoutAnchors()
+        defer { Settings.saveLayoutAnchors(previous) }
         let anchors = [
             LayoutAnchor(displayID: 1, x: 0, y: 0),
             LayoutAnchor(displayID: 2, x: 1920, y: 0),
         ]
-        defer { Settings.saveLayoutAnchors([]) }
 
         Settings.saveLayoutAnchors(anchors)
         XCTAssertEqual(Settings.loadLayoutAnchors(), anchors)
@@ -202,7 +204,12 @@ final class SettingsTests: XCTestCase {
     private final class InMemorySecretStore: SecretStore {
         var items: [String: String] = [:]
         var failWrites = false
-        func read(account: String) -> String? { items[account] }
+        var unavailableStatus: OSStatus?
+        func readResult(account: String) -> SecretReadResult {
+            if let status = unavailableStatus { return .unavailable(status) }
+            if let value = items[account] { return .found(value) }
+            return .notFound
+        }
         func write(_ value: String, account: String) -> Bool {
             if failWrites { return false }
             items[account] = value
@@ -241,7 +248,9 @@ final class SettingsTests: XCTestCase {
         store.failWrites = true
         let defaults = scratchDefaults()
         defaults.set("legacy-key", forKey: "tvLGClientKey")
-        XCTAssertEqual(Settings.secret(account: "tvLGClientKey", store: store, defaults: defaults), "legacy-key")
+        // Fails closed rather than returning an unpersisted plaintext secret,
+        // while keeping the legacy key in defaults so a later migration succeeds.
+        XCTAssertNil(Settings.secret(account: "tvLGClientKey", store: store, defaults: defaults))
         XCTAssertEqual(defaults.string(forKey: "tvLGClientKey"), "legacy-key", "must not lose the secret")
     }
 
@@ -249,5 +258,21 @@ final class SettingsTests: XCTestCase {
         let store = InMemorySecretStore()
         store.failWrites = true
         XCTAssertEqual(Settings.apiToken(store: store, defaults: scratchDefaults()), "")
+    }
+
+    func testTokenFailsClosedWithoutOverwritingWhenKeychainReadIsDenied() {
+        let store = InMemorySecretStore()
+        store.items["httpAPIToken"] = "existing-token"
+        store.unavailableStatus = errSecAuthFailed
+        let defaults = scratchDefaults()
+        defaults.set("legacy-token", forKey: "httpAPIToken")
+
+        XCTAssertEqual(Settings.apiToken(store: store, defaults: defaults), "")
+        XCTAssertEqual(store.items["httpAPIToken"], "existing-token", "must not overwrite an existing token on Keychain denial")
+    }
+
+    func testDDCFeaturesIgnoresOutOfRangePersistedIntegers() {
+        Settings.defaults.set([0x10, -5, 999, 0x62], forKey: "ddcFeatures.\(ddcIdentity)")
+        XCTAssertEqual(Settings.ddcFeatures(for: ddcIdentity), [0x10, 0x62])
     }
 }

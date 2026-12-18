@@ -21,6 +21,9 @@ struct AutomationSettingsView: View {
     /// rather than deferring to `fbdcli` is also what lets a notification rule
     /// work: the CLI has no bundle identity and no notification authorisation.
     @State private var lastRun: AutomationRunRecord?
+    /// Rules currently executing via `runAsynchronously` so Play is disabled
+    /// while a command is in flight.
+    @State private var runningRuleIDs: Set<String> = []
 
     @State private var scope = ""                 // "" = any display
     @State private var event = AutomationEvent.displayConnected
@@ -93,23 +96,30 @@ struct AutomationSettingsView: View {
                         Text(kindLabel(rule.kind))
                     }
                     .font(.callout)
-                    Text(rule.payload)
+                    Text(verbatim: rule.payload)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
                 Spacer()
                 // Run it now. For a manual control this is the control's action; for
                 // an event rule it is the "try it without waiting" path.
+                // Disabled until approved and while already running so a manual
+                // click cannot execute an unapproved rule or block the main thread.
                 Button {
-                    lastRun = controller.runSynchronously(rule)
-                    tick += 1
+                    runningRuleIDs.insert(rule.id)
+                    controller.runAsynchronously(rule) { record in
+                        runningRuleIDs.remove(rule.id)
+                        lastRun = record
+                        tick += 1
+                    }
                 } label: {
                     Image(systemName: "play.fill")
                 }
                 .buttonStyle(.borderless)
                 .controlSize(.small)
+                .disabled(!controller.isApproved(rule) || runningRuleIDs.contains(rule.id))
                 .help(rule.event == .manual ? "Run this control now" : "Run this rule now")
                 .accessibilityLabel(rule.event == .manual ? "Run control" : "Run rule")
                 Button {
@@ -131,8 +141,9 @@ struct AutomationSettingsView: View {
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Approve") {
-                        _ = controller.approve(ruleID: rule.id)
-                        tick += 1
+                        controller.approveAsync(ruleID: rule.id) { _ in
+                            tick += 1
+                        }
                     }
                     .controlSize(.small)
                 }
@@ -180,7 +191,7 @@ struct AutomationSettingsView: View {
             }
             .controlSize(.small)
 
-            TextField(kind == .shellScript ? "Shell command" : "URL", text: $payload)
+            TextField(payloadPlaceholder, text: $payload)
                 .textFieldStyle(.roundedBorder)
                 .font(.callout.monospaced())
 
@@ -257,6 +268,14 @@ struct AutomationSettingsView: View {
         case .shellScript: return "shell"
         case .url: return "url"
         case .notification: return "notify"
+        }
+    }
+
+    private var payloadPlaceholder: LocalizedStringKey {
+        switch kind {
+        case .shellScript: return "Shell command"
+        case .url: return "URL"
+        case .notification: return "Notification message"
         }
     }
 }

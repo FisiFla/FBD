@@ -12,11 +12,14 @@ final class PanelModel: ObservableObject {
     @Published private(set) var groupCount = 0
     /// Whether each display answered a DDC volume read. Absent = not probed yet = hidden.
     @Published var volumeAvailability: [CGDirectDisplayID: Bool] = [:]
+    /// Last probed DDC speaker volume (0…1) per display so `DisplayBlock` reuses
+    /// the same probe instead of firing a second `readDDCState` round-trip.
+    @Published var volumeLevels: [CGDirectDisplayID: Double] = [:]
 
     private let toggleBackend: QuickToggleBackend
     private let counts: () -> (virtualScreens: Int, groups: Int)
     private let resolution = ResolutionController()
-    private var observers: [NSObjectProtocol] = []
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
     init(
         displays: [Display],
@@ -28,6 +31,12 @@ final class PanelModel: ObservableObject {
         self.counts = counts
         refreshToggles()
         refreshCounts()
+    }
+
+    deinit {
+        for (center, observer) in observers {
+            center.removeObserver(observer)
+        }
     }
 
     static func live() -> PanelModel {
@@ -65,6 +74,7 @@ final class PanelModel: ObservableObject {
         self.displays = displays
         let present = Set(displays.map(\.id))
         volumeAvailability = volumeAvailability.filter { present.contains($0.key) }
+        volumeLevels = volumeLevels.filter { present.contains($0.key) }
         if let id = route.displayID, display(id: id) == nil { route = .home }
         refreshCounts()
     }
@@ -103,6 +113,9 @@ final class PanelModel: ObservableObject {
         let id = display.id
         DisplayController.shared.readDDCState(for: display) { [weak self] state in
             self?.volumeAvailability[id] = (state.volume != nil)
+            if let vol = state.volume {
+                self?.volumeLevels[id] = vol
+            }
         }
     }
 
@@ -135,18 +148,20 @@ final class PanelModel: ObservableObject {
     // `MainActor.assumeIsolated` is macOS 14+; the deployment target is 13, so hop with a Task.
     private func observeSystem() {
         let center = NotificationCenter.default
-        for name in [Notification.Name.fbdDisplaysChanged, .fbdDisplayUpdated] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.reloadDisplays(DisplayController.shared.displays) }
-            })
-        }
-        observers.append(center.addObserver(forName: .fbdVirtualScreensChanged, object: nil, queue: .main) { [weak self] _ in
+        // Only topology changes require rebuilding the display list and counts;
+        // per-tick brightness updates (.fbdDisplayUpdated) already publish on
+        // each ObservableObject `Display` directly.
+        observers.append((center, center.addObserver(forName: .fbdDisplaysChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.reloadDisplays(DisplayController.shared.displays) }
+        }))
+        observers.append((center, center.addObserver(forName: .fbdVirtualScreensChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.refreshCounts() }
-        })
-        observers.append(DistributedNotificationCenter.default().addObserver(
+        }))
+        let distCenter = DistributedNotificationCenter.default()
+        observers.append((distCenter, distCenter.addObserver(
             forName: DarkModeController.themeChangedNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.refreshToggles() }
-        })
+        }))
     }
 }

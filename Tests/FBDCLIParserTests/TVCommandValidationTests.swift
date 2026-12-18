@@ -105,4 +105,11 @@ final class TVCommandValidationTests: XCTestCase {
             "input: expected an input name (e.g. 'HDMI1', 'HDMI 1', 'WatchTV')"
         )
     }
+
+    func testUnsafeHostsAreRejected() {
+        XCTAssertNotNil(message(["lg", "http://192.168.0.50"]))
+        XCTAssertNotNil(message(["lg", "127.0.0.1"]))
+        XCTAssertNotNil(message(["lg", "localhost"]))
+        XCTAssertNotNil(message(["lg", "192.168.0.50/evil"]))
+    }
 }

@@ -8,8 +8,9 @@ import SwiftUI
 /// actions, and one card per display carrying that display's own settings.
 @MainActor
 struct DisplaySettingsPage: View {
-    /// Re-renders this page when a setting changes (`Settings` is not observable).
+    /// Re-renders this page when a setting or display list changes.
     @ObservedObject private var settingsObserver = SettingsObserver.shared
+    @ObservedObject private var displayController = DisplayController.shared
     let targetDisplayID: CGDirectDisplayID?
 
     @State private var layoutProtection = LayoutProtectionController()
@@ -21,7 +22,7 @@ struct DisplaySettingsPage: View {
     private let log = Logger(subsystem: "dev.fisifla.fbd", category: "Settings")
 
     var body: some View {
-        let displays = DisplayController.shared.displays
+        let displays = displayController.displays
         let shown = Settings.showOfflineDisplays ? displays : displays.filter(\.isOnline)
 
         return ScrollViewReader { proxy in
@@ -167,6 +168,7 @@ struct DisplaySettingsPage: View {
 @MainActor
 private struct DisplayBehaviourSection: View {
     let display: Display
+    @ObservedObject private var settingsObserver = SettingsObserver.shared
 
     /// The controller the remembered disconnect is read and written through.
     /// It is not started here: the app's own instance owns the observers.

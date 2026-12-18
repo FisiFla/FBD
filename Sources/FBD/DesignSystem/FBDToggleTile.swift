@@ -30,6 +30,7 @@ struct FBDToggleTile: View {
                 Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
                 Text(stateKey)
                     .font(FBDTheme.Font.secondary).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity)
             .opacity(isEnabled ? 1 : 0.45)

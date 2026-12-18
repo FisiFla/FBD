@@ -14,9 +14,8 @@ private final class MockExternal: ExternalControlling {
     var shouldFailWrites = false
     var onWrite: (() -> Void)?
 
-    func avService(for display: Display) -> OpaquePointer? {
-        // Any non-nil sentinel satisfies DDCController.isAvailable.
-        OpaquePointer(bitPattern: 1)
+    func hasAVService(for display: Display) -> Bool {
+        true
     }
 
     func readI2C(_ address: UInt8, length: Int, for display: Display) -> Data? {
@@ -335,7 +334,8 @@ final class DDCControllerTests: XCTestCase {
         let text = Array("(vcp(10 60 62)F(1)mccs_ver(2.2)".utf8)
         let first = Array(text.prefix(16)), second = Array(text.dropFirst(16))
         func fragment(_ offset: Int, _ payload: [UInt8]) -> Data {
-            Data([0x6E, UInt8(0x80 | (payload.count + 3)), 0xE3, UInt8(offset >> 8), UInt8(offset & 0xFF)] + payload + [0x00])
+            let frame: [UInt8] = [0x6E, UInt8(0x80 | (payload.count + 3)), 0xE3, UInt8(offset >> 8), UInt8(offset & 0xFF)] + payload
+            return Data(frame + [DDC.replyChecksum(frame)])
         }
         let mock = MockExternal()
         mock.readScript = [fragment(0, first), fragment(16, second), fragment(text.count, [])]

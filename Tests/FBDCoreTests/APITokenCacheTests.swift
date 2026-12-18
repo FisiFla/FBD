@@ -64,4 +64,20 @@ final class APITokenCacheTests: XCTestCase {
 
         XCTAssertEqual(reads, 1, "a Keychain prompt must never be raised twice at once")
     }
+
+    func testInvalidateIfAllowedIsRateLimited() {
+        var reads = 0
+        let cache = APITokenCache { reads += 1; return "token-\(reads)" }
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        XCTAssertEqual(cache.resolve(), "token-1")
+        cache.invalidateIfAllowed(minInterval: 30, now: t0)
+        XCTAssertEqual(cache.resolve(), "token-2")
+        // Second invalidation within 30s is ignored so bad requests cannot spam Keychain.
+        cache.invalidateIfAllowed(minInterval: 30, now: t0.addingTimeInterval(5))
+        XCTAssertEqual(cache.resolve(), "token-2")
+        // After 30s, invalidation succeeds.
+        cache.invalidateIfAllowed(minInterval: 30, now: t0.addingTimeInterval(31))
+        XCTAssertEqual(cache.resolve(), "token-3")
+    }
 }

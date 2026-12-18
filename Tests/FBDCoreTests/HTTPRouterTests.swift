@@ -117,6 +117,9 @@ final class HTTPRouterTests: XCTestCase {
                        .error(status: 400, message: "value must be a number between 0 and 1"))
         XCTAssertEqual(route("POST", "/api/displays/1/brightness", body: #"{"value":"high"}"#),
                        .error(status: 400, message: "value must be a number between 0 and 1"))
+        // Booleans must not coerce into numbers via NSNumber bridging.
+        XCTAssertEqual(route("POST", "/api/displays/1/brightness", body: #"{"value":true}"#),
+                       .error(status: 400, message: "value must be a number between 0 and 1"))
     }
 
     func testContrastAndVolume() {
@@ -129,9 +132,9 @@ final class HTTPRouterTests: XCTestCase {
     func testMuteValidation() {
         XCTAssertEqual(route("POST", "/api/displays/1/mute", body: #"{"muted":true}"#),
                        .route(.displayAction(id: 1, action: .mute(true))))
-        // NSNumber bridges 0/1 to Bool (matches the pre-router behavior).
+        // Strictly require JSON booleans rather than NSNumber 0/1 coercion.
         XCTAssertEqual(route("POST", "/api/displays/1/mute", body: #"{"muted":1}"#),
-                       .route(.displayAction(id: 1, action: .mute(true))))
+                       .error(status: 400, message: "muted must be a boolean"))
         XCTAssertEqual(route("POST", "/api/displays/1/mute", body: #"{"muted":"yes"}"#),
                        .error(status: 400, message: "muted must be a boolean"))
     }
@@ -150,6 +153,8 @@ final class HTTPRouterTests: XCTestCase {
                        .route(.displayAction(id: 1, action: .mode(width: 1920, height: 1080, hz: 60))))
         XCTAssertEqual(route("POST", "/api/displays/1/mode", body: #"{"width":1920}"#),
                        .error(status: 400, message: "width and height are required"))
+        XCTAssertEqual(route("POST", "/api/displays/1/mode", body: #"{"width":99999,"height":1080}"#),
+                       .error(status: 400, message: "width and height must be between 1 and 16384"))
     }
 
     func testXDRActions() {
