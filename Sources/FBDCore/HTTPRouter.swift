@@ -257,9 +257,12 @@ public enum HTTPRouter {
             }
             return .action(.input(source))
         case "mode":
-            guard let width = jsonInt32(object["width"]), width > 0,
-                  let height = jsonInt32(object["height"]), height > 0 else {
+            guard let width = jsonInt32(object["width"]),
+                  let height = jsonInt32(object["height"]) else {
                 return .error(400, "width and height are required")
+            }
+            guard (1...16384).contains(width), (1...16384).contains(height) else {
+                return .error(400, "width and height must be between 1 and 16384")
             }
             let hz: Double?
             if let rawHz = object["hz"] {

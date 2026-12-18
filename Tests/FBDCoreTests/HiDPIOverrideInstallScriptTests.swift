@@ -60,8 +60,9 @@ final class HiDPIOverrideInstallScriptTests: XCTestCase {
             .filter { $0.hasPrefix(".fbd-override.") }
         XCTAssertTrue(leftovers.isEmpty, "staging files were left behind: \(leftovers)")
 
-        // removal
-        let removeScript = HiDPIOverrideCommand.remove(path: dest.path)
+        // removal (rewritten to the temporary root just like the install script above)
+        let removeScript = HiDPIOverrideCommand.remove(vendor: 0x610, product: 0xabcd, serial: 1234)
+            .replacingOccurrences(of: HiDPIOverrideCommand.overrideRoot, with: root.path)
         let removed = try run(removeScript)
         XCTAssertEqual(removed.status, 0, "remove failed: \(removed.out)")
         XCTAssertFalse(FileManager.default.fileExists(atPath: dest.path), "override plist not removed")

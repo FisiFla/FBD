@@ -154,6 +154,11 @@ public final class DisconnectController: DisplayEnabling {
             log.error("refusing to disconnect built-in display \(displayID): this Mac's built-in display may not reconnect without a reboot (override in Settings)")
             return false
         }
+        if enabled {
+            // Drop the "keep it off" preference on explicit re-enable intent,
+            // even if the display is currently absent/unreachable.
+            forgetRememberedDisconnect(for: displayID)
+        }
         do {
             // Hold the DDC bus while the topology changes: WindowServer's
             // display enable waits behind an in-flight I2C transaction and
@@ -164,10 +169,6 @@ public final class DisconnectController: DisplayEnabling {
         } catch {
             log.warning("setEnabled(\(enabled)) failed for \(displayID): \(error.localizedDescription)")
             return false
-        }
-        if enabled {
-            // Only clear the "keep it off" preference once re-enabling succeeded.
-            forgetRememberedDisconnect(for: displayID)
         }
         SkyLightAPI.detectDisplays()
         NotificationCenter.default.post(name: .fbdDisplaysChanged, object: nil)

@@ -214,11 +214,14 @@ public final class CombinedBrightness {
         guard value.isFinite else { return false }
         let clamped = min(max(value, 0), 1)
         guard isCombinedCapable(for: display) else {
-            if display.isXDRUpscaled {
-                _ = xdr.disableUpscaling(for: display)
+            if display.isXDRUpscaled || boostedDisplays[display.id] != nil {
+                if display.isXDRUpscaled {
+                    _ = xdr.disableUpscaling(for: display)
+                }
+                withOverlay { $0.setSoftwareBoost(1, displayID: display.id) }
+                boostedDisplays.removeValue(forKey: display.id)
+                display.updateSoftwareBoost(false, targetNits: nil)
             }
-            withOverlay { $0.setSoftwareBoost(1, displayID: display.id) }
-            display.updateSoftwareBoost(false, targetNits: nil)
             if floorBlendEngages(clamped, on: display) {
                 applySoftwareDim(1, on: display)
                 return setHardwareBrightness(clamped, on: display)
