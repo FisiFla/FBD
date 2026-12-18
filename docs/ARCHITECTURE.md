@@ -54,7 +54,7 @@ protection, the pointer controllers (containment and edge crossing), keep-awake,
 Night Shift / True Tone, virtual screens, corner-radius masks and the network TV/AVR drivers hang
 off `AppCore`. Each owns its own state and its own timer and is started once from
 `AppCore.start()`. The HTTP server is reconciled live against `Settings` (notification plus a
-1.5 s poll for cross-process writes by the CLI), so `fbdcli http on/off` needs no restart.
+5 s poll for cross-process writes by the CLI), so `fbdcli http on/off` needs no restart.
 
 - `DisplayController` is the entry point for display state and per-display control (UI, HTTP API, CLI direct mode); other subsystems are reached through `AppCore`.
 - `Display` is a reference-type `ObservableObject`; instances are preserved across refreshes by display id (SwiftUI observes identity).
@@ -75,10 +75,11 @@ capability checks over version checks, and every private path has a fallback:
 
 - **Symbol resolution at runtime**: private C functions are declared in
   `CPrivateAPI` and called through `PrivateAPI/` wrappers that return nil/false
-  when a symbol or framework is missing. `CGVirtualDisplay` is loaded with
-  `dlopen`/`dlsym` (`CGVirtualDisplayAPI.isAvailable`); the SkyLight
-  `SLVirtualDisplay` path is checked via `VirtualDisplayAPI.isAvailable`. macOS 26+
-  uses the latter, 13-15 the former.
+  when a symbol or framework is missing. `CGVirtualDisplay*` classes live in
+  `CoreGraphics.framework` and are checked via `NSClassFromString`
+  (`CGVirtualDisplayAPI.isAvailable`); the SkyLight `SLVirtualDisplay` path is
+  checked via `VirtualDisplayAPI.isAvailable`. macOS 26+ uses the latter,
+  13–15 the former.
 - **Runtime self-tests**: native XDR upscaling probes whether preset writes take
   effect (`XDRNativeController`); when write-protected (macOS 27) `CombinedBrightness`
   falls back to the software boost overlay (ADR 0003).

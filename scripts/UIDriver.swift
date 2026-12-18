@@ -29,19 +29,25 @@ func postClick(_ x: CGFloat, _ y: CGFloat) {
     let point = CGPoint(x: x, y: y)
     // Arrive first, as a pointer does: SwiftUI controls in the non-activating popover
     // track hover, and a click teleported onto one can be swallowed.
-    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)!
-        .post(tap: .cghidEventTap)
+    guard let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+          let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
+        FileHandle.standardError.write(Data("failed to construct mouse CGEvent\n".utf8))
+        exit(1)
+    }
+    move.post(tap: .cghidEventTap)
     usleep(150_000)
-    let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left)!
-    let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)!
     down.post(tap: .cghidEventTap)
     usleep(80_000)
     up.post(tap: .cghidEventTap)
 }
 
 func postKey(_ keyCode: CGKeyCode, flags: CGEventFlags = []) {
-    let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true)!
-    let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false)!
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) else {
+        FileHandle.standardError.write(Data("failed to construct keyboard CGEvent\n".utf8))
+        exit(1)
+    }
     // Modifier flags must ride on the key events themselves: menu key
     // equivalents and SwiftUI .keyboardShortcut both read the event's flags.
     if !flags.isEmpty {
@@ -90,13 +96,15 @@ func axFrame(_ element: AXUIElement) -> CGRect? {
     var posRef: CFTypeRef?
     var sizeRef: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posRef) == .success,
-          AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success else { return nil }
-    let pos = posRef as! AXValue
-    let size = sizeRef as! AXValue
+          AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
+          let posRef, CFGetTypeID(posRef) == AXValueGetTypeID(),
+          let sizeRef, CFGetTypeID(sizeRef) == AXValueGetTypeID() else { return nil }
+    let pos = unsafeBitCast(posRef, to: AXValue.self)
+    let size = unsafeBitCast(sizeRef, to: AXValue.self)
     var point = CGPoint.zero
     var rect = CGSize.zero
-    AXValueGetValue(pos, .cgPoint, &point)
-    AXValueGetValue(size, .cgSize, &rect)
+    guard AXValueGetValue(pos, .cgPoint, &point),
+          AXValueGetValue(size, .cgSize, &rect) else { return nil }
     return CGRect(x: point.x, y: point.y, width: rect.width, height: rect.height)
 }
 
@@ -360,6 +368,21 @@ case "ax-id":
         for window in fbdWindows() {
             if let element = findElement(window, identifierPrefix: args[2], depth: 0), let frame = axFrame(element) {
                 print("\(Int(frame.minX)),\(Int(frame.minY)),\(Int(frame.width)),\(Int(frame.height))")
+                exit(0)
+            }
+        }
+        usleep(500_000)
+    }
+    print("not-found")
+    exit(1)
+
+case "ax-id-match":
+    guard args.count >= 3 else { exit(2) }
+    for _ in 0..<6 {
+        for window in fbdWindows() {
+            if let element = findElement(window, identifierPrefix: args[2], depth: 0), let frame = axFrame(element) {
+                let id = axString(element, kAXIdentifierAttribute as String)
+                print("\(id) \(Int(frame.minX)),\(Int(frame.minY)),\(Int(frame.width)),\(Int(frame.height))")
                 exit(0)
             }
         }

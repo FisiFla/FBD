@@ -163,7 +163,9 @@ public enum AutomationCommand {
         // The name comes from the monitor's EDID, i.e. attacker-influenced
         // hardware data: restrict it to a shell-inert character set.
         if let displayName { environment["FBD_DISPLAY_NAME"] = sanitizedDisplayName(displayName) }
-        if let displayIdentityKey { environment["FBD_DISPLAY_IDENTITY"] = displayIdentityKey }
+        // Identity keys can carry the raw EDID display name when
+        // `displayIdentityMethod == .displayName`, so sanitize it too.
+        if let displayIdentityKey { environment["FBD_DISPLAY_IDENTITY"] = sanitizedDisplayName(displayIdentityKey) }
         return environment
     }
 
@@ -176,6 +178,25 @@ public enum AutomationCommand {
         })
     }
 
+    /// Validate a URL automation payload: strict `http`/`https`/`shortcuts`
+    /// allowlist with a non-empty host and no control characters, blocking
+    /// `/usr/bin/open` option injection (`-a`, etc.) and local file/app
+    /// execution (`file://`).
+    public static func validatedURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("-"),
+              trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }),
+              let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" || scheme == "shortcuts",
+              let host = components.host, !host.isEmpty,
+              let url = components.url else {
+            return nil
+        }
+        return url
+    }
+
     public static func invocation(
         kind: AutomationActionKind,
         payload: String,
@@ -185,7 +206,12 @@ public enum AutomationCommand {
         case .shellScript:
             return AutomationInvocation(executable: "/bin/zsh", arguments: ["-c", payload], environment: environment)
         case .url:
-            return AutomationInvocation(executable: "/usr/bin/open", arguments: [payload], environment: environment)
+            guard let url = validatedURL(payload) else { return nil }
+            return AutomationInvocation(
+                executable: "/usr/bin/open",
+                arguments: ["--", url.absoluteString],
+                environment: environment
+            )
         case .notification:
             // A notification starts nothing, so there is no invocation to return.
             // `effect(kind:payload:environment:)` is the total entry point.

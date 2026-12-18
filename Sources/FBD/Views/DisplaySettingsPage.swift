@@ -8,10 +8,11 @@ import SwiftUI
 /// actions, and one card per display carrying that display's own settings.
 @MainActor
 struct DisplaySettingsPage: View {
-    /// Re-renders this page when a setting changes (`Settings` is not observable).
+    /// Re-renders this page when a setting or display list changes.
     @ObservedObject private var settingsObserver = SettingsObserver.shared
     let targetDisplayID: CGDirectDisplayID?
 
+    @State private var displaysTick = 0
     @State private var layoutProtection = LayoutProtectionController()
     @State private var hasSavedArrangement = false
     @State private var disconnect = DisconnectController()
@@ -21,6 +22,7 @@ struct DisplaySettingsPage: View {
     private let log = Logger(subsystem: "dev.fisifla.fbd", category: "Settings")
 
     var body: some View {
+        let _ = displaysTick
         let displays = DisplayController.shared.displays
         let shown = Settings.showOfflineDisplays ? displays : displays.filter(\.isOnline)
 
@@ -53,7 +55,10 @@ struct DisplaySettingsPage: View {
                     DisplayPresetsSection(display: display)
                 }
             }
-                .onAppear {
+            .onReceive(NotificationCenter.default.publisher(for: .fbdDisplaysChanged)) { _ in
+                displaysTick &+= 1
+            }
+            .onAppear {
                 hasSavedArrangement = layoutProtection.hasSavedArrangement
                 guard let targetDisplayID,
                       shown.contains(where: { $0.id == targetDisplayID }) else { return }
@@ -167,6 +172,7 @@ struct DisplaySettingsPage: View {
 @MainActor
 private struct DisplayBehaviourSection: View {
     let display: Display
+    @ObservedObject private var settingsObserver = SettingsObserver.shared
 
     /// The controller the remembered disconnect is read and written through.
     /// It is not started here: the app's own instance owns the observers.

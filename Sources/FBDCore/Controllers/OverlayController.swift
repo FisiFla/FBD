@@ -59,6 +59,7 @@ enum CapturedFrame {
         case kCVPixelFormatType_32RGBA: redIndex = 0
         default: return nil
         }
+        let blueIndex = 2 - redIndex
         let bytes = base.assumingMemoryBound(to: UInt8.self)
         var red = 0.0, green = 0.0, blue = 0.0
         var count = 0
@@ -68,7 +69,7 @@ enum CapturedFrame {
             for column in 0..<steps {
                 let x = min(width - 1, column * width / steps)
                 let pixel = bytes + (y * bytesPerRow + x * 4)
-                blue += Double(pixel[0])
+                blue += Double(pixel[blueIndex])
                 green += Double(pixel[1])
                 red += Double(pixel[redIndex])
                 count += 1
@@ -244,6 +245,8 @@ public final class OverlayController {
     private var brightnessDim: [CGDirectDisplayID: Double] = [:]
     /// Corner-mask overlay windows by display id (#21).
     private var cornerWindows: [CGDirectDisplayID: NSWindow] = [:]
+    /// Last requested corner radius per display so `repositionOverlays` rebuilds paths on resize.
+    private var cornerRadii: [CGDirectDisplayID: Double] = [:]
     /// Active capture sessions (window + stream + renderer) by display id.
     private var boostSessions: [CGDirectDisplayID: BoostSession] = [:]
     /// The filter sources per display: the user's own image adjustments, the
@@ -332,6 +335,7 @@ public final class OverlayController {
             window.contentView = host
             cornerWindows[displayID] = window
         }
+        cornerRadii[displayID] = radius
         (window.contentView?.layer as? CAShapeLayer)?.path =
             CornerMask.path(size: bounds.size, radius: clamped)
         window.setFrame(bounds, display: true)
@@ -339,10 +343,10 @@ public final class OverlayController {
     }
 
     private func removeCornerMask(for displayID: CGDirectDisplayID) {
+        cornerRadii.removeValue(forKey: displayID)
         guard let window = cornerWindows.removeValue(forKey: displayID) else { return }
         window.contentView = nil
         window.orderOut(nil)
-        window.close()
     }
 
     // MARK: - Dim to black
@@ -415,8 +419,13 @@ public final class OverlayController {
 
     private func removeDim(for displayID: CGDirectDisplayID) {
         guard let window = dimWindows.removeValue(forKey: displayID) else { return }
+        window.contentView = nil
         window.orderOut(nil)
-        window.close()
+    }
+
+    /// Current user image-filter parameters for a display (`.neutral` when none).
+    public func activeScreenFilter(for displayID: CGDirectDisplayID) -> ScreenFilterParams {
+        filterSources[displayID]?.user ?? .neutral
     }
 
     // MARK: - Software brightness boost
@@ -624,18 +633,19 @@ public final class OverlayController {
 
     /// Remove only the boost overlay for a display (dim overlay untouched).
     fileprivate func teardownBoost(for displayID: CGDirectDisplayID) {
-        // The session goes first: it is what puts the brightness on screen,
-        // and the owner has to be able to see that it is gone — otherwise
-        // the claim that mirrored the session would outlive it.
         let session = boostSessions.removeValue(forKey: displayID)
         onSessionEnded?(displayID)
         guard let session else { return }
-        // Hide synchronously (this runs on the main actor): stop()'s async
-        // teardown can race the session's deallocation and leave the last
-        // Metal frame composited on-screen.
         session.window.alphaValue = 0
         session.window.orderOut(nil)
         session.stop()
+    }
+
+    /// Tear down only if `session` is still the active session for its display —
+    /// a replaced session's late failure or watchdog must never kill its replacement.
+    fileprivate func teardownBoost(_ session: BoostSession) {
+        guard boostSessions[session.displayID] === session else { return }
+        teardownBoost(for: session.displayID)
     }
 
     // MARK: - Helpers
@@ -677,9 +687,9 @@ public final class OverlayController {
         window.ignoresMouseEvents = true
         window.hidesOnDeactivate = false
         window.hasShadow = false
-        // Overlays are created per use and never reused — closing destroys
-        // them, so teardown can never leave a stale composited window.
-        window.isReleasedWhenClosed = true
+        // ARC owns overlay windows: `isReleasedWhenClosed = true` combined with
+        // `close()` triggers an extra AppKit `-release` on top of ARC (UAF crash).
+        window.isReleasedWhenClosed = false
         return window
     }
 
@@ -687,6 +697,16 @@ public final class OverlayController {
         for (id, window) in dimWindows {
             let bounds = CGDisplayBounds(id)
             guard isUsable(bounds) else { continue }
+            window.setFrame(bounds, display: true)
+        }
+        for (id, window) in cornerWindows {
+            let bounds = CGDisplayBounds(id)
+            guard isUsable(bounds) else { continue }
+            if let radius = cornerRadii[id] {
+                let clamped = CornerMask.clampedRadius(radius, in: bounds.size)
+                (window.contentView?.layer as? CAShapeLayer)?.path =
+                    CornerMask.path(size: bounds.size, radius: clamped)
+            }
             window.setFrame(bounds, display: true)
         }
         for (id, session) in boostSessions {
@@ -787,16 +807,20 @@ private final class BoostSession: NSObject, SCStreamOutput, SCStreamDelegate, MT
             self.metalView.delegate = nil
             self.window.contentView = nil
             self.window.orderOut(nil)
-            self.window.close()
         }
         queue.async { [weak self] in
             guard let self else { return }
-            if let stream = self.stream {
-                try? stream.removeStreamOutput(self, type: .screen)
-                stream.stopCapture { [weak self] _ in
+            let activeStream = self.stateLock.withLock { self.stream }
+            if let activeStream {
+                try? activeStream.removeStreamOutput(self, type: .screen)
+                activeStream.stopCapture { [weak self] _ in
                     // Break the stream↔session retain cycle even if the stop
                     // callback is delivered asynchronously.
-                    self?.stream = nil
+                    self?.stateLock.withLock {
+                        if self?.stream === activeStream {
+                            self?.stream = nil
+                        }
+                    }
                 }
             }
         }
@@ -814,16 +838,32 @@ private final class BoostSession: NSObject, SCStreamOutput, SCStreamDelegate, MT
             let config = makeConfiguration(for: scDisplay)
             let newStream = SCStream(filter: filter, configuration: config, delegate: self)
             try newStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-            stream = newStream
-            // The async variant rather than the completion one: it is not
-            // deprecated, and it drops the @Sendable completion that forced a
-            // non-Sendable self capture across the concurrency boundary.
+            let alreadyStopping = self.stateLock.withLock { () -> Bool in
+                if self._isStopping { return true }
+                self.stream = newStream
+                return false
+            }
+            if alreadyStopping {
+                try? newStream.removeStreamOutput(self, type: .screen)
+                return
+            }
             do {
                 try await newStream.startCapture()
-                // Scoped locking: lock()/unlock() are unavailable from an async
-                // context (an error in Swift 6), and a scoped critical section is
-                // what that diagnostic asks for.
-                self.stateLock.withLock { self._isCapturing = true }
+                // If `stop()` ran while `startCapture()` was suspended, tear down
+                // `newStream` immediately so it cannot leak capturing forever.
+                let stoppedMidStart = self.stateLock.withLock { () -> Bool in
+                    if self._isStopping { return true }
+                    self._isCapturing = true
+                    return false
+                }
+                if stoppedMidStart || owner?.isCurrentBoostSession(self, for: displayID) != true {
+                    try? newStream.removeStreamOutput(self, type: .screen)
+                    try? await newStream.stopCapture()
+                    stateLock.withLock {
+                        if self.stream === newStream { self.stream = nil }
+                    }
+                    return
+                }
                 // Fail closed: a capture that never delivers a frame is not
                 // going to work, and painting the display with an undrawn
                 // overlay is worse than no overlay at all.
@@ -936,7 +976,7 @@ private final class BoostSession: NSObject, SCStreamOutput, SCStreamDelegate, MT
         log.error("Overlay failed for display \(self.displayID): \(reason)")
         Task { @MainActor [weak self] in
             guard let self else { return }
-            self.owner?.teardownBoost(for: self.displayID)
+            self.owner?.teardownBoost(self)
         }
     }
 
@@ -1005,9 +1045,10 @@ private final class BoostSession: NSObject, SCStreamOutput, SCStreamDelegate, MT
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: OverlayController.firstFrameTimeout)
             guard let self else { return }
-            let rendered = self.stateLock.withLock { self.revealGate.framesRendered }
-            let received = self.stateLock.withLock { self.framesReceived }
-            guard rendered == 0 else { return }
+            let (stopping, rendered, received) = self.stateLock.withLock {
+                (self._isStopping, self.revealGate.framesRendered, self.framesReceived)
+            }
+            guard !stopping, rendered == 0 else { return }
             self.fail("no frame was rendered within \(Int(OverlayController.firstFrameTimeout.components.seconds)) s (\(received) frames captured)")
         }
     }
@@ -1022,7 +1063,7 @@ private final class BoostSession: NSObject, SCStreamOutput, SCStreamDelegate, MT
         log.error("Overlay stream stopped unexpectedly for display \(self.displayID): \(error.localizedDescription)")
         Task { @MainActor [weak self] in
             guard let self else { return }
-            self.owner?.teardownBoost(for: self.displayID)
+            self.owner?.teardownBoost(self)
         }
     }
 }
@@ -1106,11 +1147,9 @@ private final class BoostRenderer {
         // p[11]=lutEnabled
         float4 color = captureTexture.sample(captureSampler, in.uv);
         float3 c = color.rgb;
-        if (p[5] > 0.5) c = 1.0 - c;
 
-        // Unsharp mask: a 4-tap cross blur, then push the difference back.
-        // Applied on the neutral signal, before the colour maths, so it is a
-        // spatial operation on the source image.
+        // Unsharp mask: a 4-tap cross blur on the source signal before inversion
+        // and colour maths, so `c` and `blur` are always in the same colour space.
         if (p[6] > 0.0 && p[7] > 0.0) {
             float2 texel = 1.0 / float2(captureTexture.get_width(), captureTexture.get_height());
             float2 r = texel * p[7];
@@ -1121,12 +1160,13 @@ private final class BoostRenderer {
             c = c + p[6] * (c - blur);
         }
 
+        if (p[5] > 0.5) c = 1.0 - c;
         c.r *= (2.0 - p[4]);
         c.b *= p[4];
         c = (c - 0.5) * p[1] + 0.5;
         float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
         c = mix(float3(luma), c, p[2]);
-        c = pow(max(c, 0.0), float3(p[3]));
+        c = pow(max(c, 0.0), float3(max(p[3], 0.01)));
         c *= p[0];
 
         if (p[11] > 0.5) {
@@ -1326,7 +1366,8 @@ private final class BoostRenderer {
             encoder.setFragmentTexture(activeLUT, index: 1)
         }
         encoder.setFragmentSamplerState(sampler, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        // `boost_vert` generates a single 3-vertex fullscreen oversized triangle.
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         commandBuffer.present(drawable)
         commandBuffer.commit()

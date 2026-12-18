@@ -57,6 +57,9 @@ struct DisplayEntity: AppEntity {
     /// shortcuts saved when ids were raw CGDirectDisplayIDs — by numeric id.
     @MainActor
     static func resolve(id: String) -> Display? {
+        if DisplayController.shared.displays.isEmpty {
+            DisplayController.shared.refresh()
+        }
         let displays = DisplayController.shared.displays
         if let match = displays.first(where: { $0.isOnline && $0.identityKey == id })
             ?? displays.first(where: { $0.identityKey == id }) {
@@ -98,7 +101,10 @@ struct DisplayEntityQuery: EntityQuery {
     /// All currently connected displays.
     func allEntities() async throws -> [DisplayEntity] {
         await MainActor.run {
-            DisplayController.shared.displays.map { DisplayEntity.snapshot(from: $0) }
+            if DisplayController.shared.displays.isEmpty {
+                DisplayController.shared.refresh()
+            }
+            return DisplayController.shared.displays.map { DisplayEntity.snapshot(from: $0) }
         }
     }
 }

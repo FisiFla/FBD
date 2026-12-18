@@ -170,7 +170,7 @@ public enum GroupSyncPlanner {
     /// *from*). Only eligible targets are written; the source itself is written
     /// too when it is also an eligible target, which re-asserts its own value.
     public static func plan(_ request: GroupSyncRequest) -> GroupSyncPlan {
-        let value = min(max(request.value, 0), 1)
+        let value = request.value.isFinite ? min(max(request.value, 0), 1) : 0
 
         let sourceID: CGDirectDisplayID?
         if let reference = request.sourceDisplayID, isEligibleSource(reference, request) {
@@ -311,8 +311,16 @@ public enum GroupSyncStore {
         defaults.set(include, forKey: key(includeVirtualField, groupID))
     }
 
+    /// Remove all persisted sync keys for a deleted group so UserDefaults does
+    /// not accumulate orphaned entries.
+    public static func remove(groupID: String, defaults: UserDefaults) {
+        for field in [enabledField, policyField, sourcesField, targetsField, includeVirtualField] {
+            defaults.removeObject(forKey: key(field, groupID))
+        }
+    }
+
     private static func displaySet(_ defaults: UserDefaults, _ key: String) -> Set<CGDirectDisplayID> {
         let raw = defaults.array(forKey: key) as? [Int] ?? []
-        return Set(raw.map { CGDirectDisplayID($0) })
+        return Set(raw.compactMap { CGDirectDisplayID(exactly: $0) })
     }
 }

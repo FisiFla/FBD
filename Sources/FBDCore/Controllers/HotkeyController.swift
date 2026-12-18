@@ -16,6 +16,9 @@ public final class HotkeyController {
     private var runLoopSource: CFRunLoopSource?
     private var isStarted = false
     private var activationObserver: NSObjectProtocol?
+    /// Queued volume/mute actions waiting on an in-flight DDC read per display so
+    /// rapid key presses coalesce onto one probe instead of racing multiple probes.
+    private var pendingVolumeActions: [CGDirectDisplayID: [MediaKeyAction]] = [:]
 
     public init() {
         // Retry installation when the user returns to the app after granting
@@ -25,7 +28,13 @@ public final class HotkeyController {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.retryIfNeeded() }
+            Task { @MainActor in self?.retryIfNeeded() }
+        }
+    }
+
+    deinit {
+        if let activationObserver {
+            NotificationCenter.default.removeObserver(activationObserver)
         }
     }
 
@@ -115,9 +124,12 @@ public final class HotkeyController {
     }
 
     /// A tap disabled by user input usually means permission was revoked.
+    /// Tear down the dead tap and reset `isStarted` so `retryIfNeeded()` can
+    /// reinstall once the user re-grants Accessibility permission.
     @MainActor
     fileprivate func handleTapDisabledByUser() {
         log.error("HotkeyController: event tap disabled by user input (permission revoked?)")
+        stop()
         postUnavailable()
     }
 
@@ -139,7 +151,10 @@ public final class HotkeyController {
         // this changes nothing for anyone who has not touched the setting --
         // and the fallback below keeps the guarantee that a press is never
         // silently swallowed.
-        let mouseLocation = NSEvent.mouseLocation
+        // Read pointer location in CoreGraphics top-left Y-down coordinates —
+        // matching `display.bounds` (`CGDisplayBounds`). `NSEvent.mouseLocation`
+        // uses AppKit bottom-left Y-up coordinates and misses vertically offset displays.
+        let mouseLocation = CGEvent(source: nil)?.location ?? NSEvent.mouseLocation
         let systemAudio = SystemVolumeController.shared
         // Which capability the key needs decides which candidates are eligible.
         let requiresVolume = keyCode == 0 || keyCode == 1 || keyCode == 7
@@ -189,10 +204,18 @@ public final class HotkeyController {
         // decision: DDC per screen, or the Mac's own output once.
         func adjustBrightness(by delta: Double) {
             for display in targetDisplays {
-                let current = display.brightness
-                    ?? displayController.getBrightness(for: display)
-                    ?? 0.5
-                displayController.setBrightness(min(max(current + delta, 0.0), 1.0), on: display)
+                if let current = display.brightness {
+                    displayController.setBrightness(min(max(current + delta, 0.0), 1.0), on: display)
+                } else {
+                    // Never block the CGEventTap callback on a synchronous DDC read
+                    // (would trigger tapDisabledByTimeout); read off the callback turn.
+                    Task { @MainActor in
+                        let current = display.brightness
+                            ?? displayController.getBrightness(for: display)
+                            ?? 0.5
+                        displayController.setBrightness(min(max(current + delta, 0.0), 1.0), on: display)
+                    }
+                }
             }
         }
 
@@ -224,12 +247,17 @@ public final class HotkeyController {
                     if let snapshot = ddcSnapshots[display.id],
                        Date().timeIntervalSince(snapshot.at) < Self.snapshotLifetime {
                         applyDisplayVolume(action, step: step, on: display, from: snapshot)
+                    } else if pendingVolumeActions[display.id] != nil {
+                        pendingVolumeActions[display.id]?.append(action)
                     } else {
+                        pendingVolumeActions[display.id] = [action]
                         displayController.readDDCState(for: display) { [weak self] state in
-                            self?.applyDisplayVolume(
-                                action, step: step, on: display,
-                                from: DDCSnapshot(volume: state.volume, muted: state.muted, at: Date())
-                            )
+                            guard let self else { return }
+                            let queued = self.pendingVolumeActions.removeValue(forKey: display.id) ?? []
+                            var snapshot = DDCSnapshot(volume: state.volume, muted: state.muted, at: Date())
+                            for pendingAction in queued {
+                                snapshot = self.applyDisplayVolume(pendingAction, step: step, on: display, from: snapshot)
+                            }
                         }
                     }
                 }
@@ -257,8 +285,9 @@ public final class HotkeyController {
 
     /// Apply one volume/mute key press to a display from a known starting point. Writes are
     /// queued asynchronously by the DDC layer, so this does not block.
+    @discardableResult
     @MainActor
-    private func applyDisplayVolume(_ action: MediaKeyAction, step: Double, on display: Display, from snapshot: DDCSnapshot) {
+    private func applyDisplayVolume(_ action: MediaKeyAction, step: Double, on display: Display, from snapshot: DDCSnapshot) -> DDCSnapshot {
         let displayController = DisplayController.shared
         var snapshot = snapshot
         // The value the display was moved *to*, so an attached device can
@@ -296,16 +325,20 @@ public final class HotkeyController {
         NotificationCenter.default.post(
             name: .fbdDisplayUpdated, object: nil, userInfo: ["displayID": display.id]
         )
+        return snapshot
     }
 
-    /// The display whose screen holds the key window (`NSScreen.main`), matched
-    /// against the display list by frame. Nil when nothing matches, which the
-    /// resolver then falls back from.
+    /// The display whose screen holds the key window (`NSScreen.main`), resolved
+    /// via its `NSScreenNumber` (CGDirectDisplayID) rather than comparing AppKit
+    /// bottom-left frames against CG top-left bounds.
     @MainActor
     private static func focusedDisplayID(in displays: [Display]) -> CGDirectDisplayID? {
-        guard let frame = NSScreen.main?.frame else { return nil }
-        return displays.first { $0.bounds.equalTo(frame) }?.id
-            ?? displays.first { $0.bounds.intersects(frame) }?.id
+        guard let screen = NSScreen.main,
+              let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return nil
+        }
+        let id = number.uint32Value
+        return displays.contains(where: { $0.id == id }) ? id : nil
     }
 
     /// Sends an attached network device's volume. Static so a media-key press does

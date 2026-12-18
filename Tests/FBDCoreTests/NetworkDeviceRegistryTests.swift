@@ -65,6 +65,21 @@ final class NetworkDeviceRegistryTests: XCTestCase {
         XCTAssertEqual(NetworkDeviceRegistry.validatedHost("[fe80::1]"), "[fe80::1]")
     }
 
+    func testValidHostRefusesLoopbackMetadataAndMalformedBrackets() {
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("127.0.0.1"))
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("127.0.1.1"))
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("0.0.0.0"))
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("169.254.169.254"))
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("::1"))
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("[::1]"))
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("::"))
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("::ffff:127.0.0.1"))
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("localhost"))
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("tv.localhost"))
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("tv[1].lan"))
+        XCTAssertNil(NetworkDeviceRegistry.validatedHost("[not-ipv6]"))
+    }
+
     // MARK: - Add
 
     func testAddStoresADevice() {

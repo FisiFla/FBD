@@ -32,9 +32,9 @@ and FOSS implementations (lunar, displayplacer).
 | API | Status on macOS 27 | Used by |
 |---|---|---|
 | `SLSDisplayCopyPresetData(display, index)` | ✅ reads work; 4 factory presets + blank slots 11–15 on built-in XDR | SkyLightAPI / XDRNativeController |
-| `SLSDisplaySetPresetData(display, index, dict)` | ⚠️ **write-protected** — silently no-ops on valid AND blank slots (readback unchanged); `makeValidWithSettings:` (MonitorPanel) also restricted | XDRNativeController (self-tests, falls back to software upscaling) |
+| `SLSDisplaySetPresetData(display, index, dict)` | ⚠️ **write-protected** — returns `CGError` and silently no-ops on valid AND blank slots (readback unchanged); `makeValidWithSettings:` (MonitorPanel) also restricted | XDRNativeController (self-tests, falls back to software upscaling) |
 | `SLSDisplaySetActivePresetIndex(display, index)` | ✅ works (preset switch verified live) | XDRNativeController / preset picker |
-| `SLSDisplayGetActivePresetIndex` | ❌ always -1 on macOS 27 — use `SLSDisplayCopyActivePreset` + uniqueID match instead | SkyLightAPI.activePresetIndex |
+| `SLSDisplayGetActivePresetIndex(display)` | ❌ 1-arg signature (`CGDirectDisplayID`); returns -1 on macOS 27 — use `SLSDisplayCopyActivePreset` + uniqueID match instead | SkyLightAPI.activePresetIndex |
 | `SLSDisplaySetActivePresetIndex` / `SLSDisplayCopyPresetData` | ✅ preset SWITCHING works on macOS 27 (live-verified 2026-08-02: `fbdcli preset <id> <index>` activates factory presets); only `SLSDisplaySetPresetData` (preset REWRITE) is write-protected | XDRNativeController, `fbdcli preset` |
 | `SLSDisplayCopyActivePreset(display)` | ✅ returns active preset dict | SkyLightAPI |
 | `SLSGetAppearanceThemeLegacy()` / `SLSSetAppearanceThemeLegacy(bool)` / `SLSSetAppearanceThemeNotifying(bool, bool)` | ✅ **live-verified 2026-10-14**: all three resolve in `SkyLight.framework`, and `fbdcli dark-mode on` / `off` both flip the system appearance (read back through the getter). Symbol names taken from Crisp's `CoreBrightnessService.swift`, which resolves the same three; the Notifying variant is preferred so the switch crossfades like Control Center's. Reached through `Sources/CPrivateAPI/fbd_appearance.c` — never declared in Swift | DarkModeController / `fbdcli dark-mode` |
@@ -42,9 +42,12 @@ and FOSS implementations (lunar, displayplacer).
 | `SLSDisplayGetFactoryDefaultPresetIndex` | ✅ returns 0 | SkyLightAPI |
 | `SLSDisplaySupportsHDRMode / IsHDRModeEnabled / SetHDRModeEnabled` | reports 0 for built-in XDR (external HDR displays expected true) | XDRNativeController |
 | Preset data keys (`PresetHostMaxPotentialEDRHeadroom`, `PresetMaxHDRLuminance`, `PresetMaxSDRLuminance`, `PresetHostMaxSliderBrightness`, `PresetHostMinSliderBrightness`, `PresetName`, `PresetValid`, …) | ✅ read live from the built-in XDR (47–48 keys per preset) | SkyLightAPI / XDRPreset |
-| `IOMobileFramebufferOpen` (type 0) | ❌ kIOReturnNotPrivileged — entitlement-gated; no Close export | IOMobileFramebufferAPI (probe-only, degrades) |
-| `IOMobileFramebufferGetGammaTable / SetGammaTable / GetColorRemapMode / SetColorRemapMode` | exports present (GammaTable = 771×uint32) but unreachable without open | IOMobileFramebufferAPI |
-| `DisplayServicesRegisterForBrightnessChangeNotifications` | ✅ pattern from lunar: observer token = display ID, value in userInfo["value"] | BrightnessChangeObserver |
+| `DisplayServicesRegisterForBrightnessChangeNotifications` (+unregister) | ✅ `void *observer` token + `CFDictionaryRef userInfo["value"]`; bridged via `BrightnessCallbackRegistry` | BrightnessChangeObserver |
+| `SLSGetDisplayModeMinRefreshRate(display, modeID, float *outRate)` | ✅ 3-arg `CGError` signature (confirmed via SkyLight disassembly on macOS 27.3; earlier 2-arg declaration corrupted arm64 register/return state) | SkyLightAPI.modeCapabilities |
+| `SLSSetDisplayRotation(displayID, rotation)` | ⚠️ 2-arg signature (no `cid` argument; confirmed via SkyLight disassembly on macOS 27.3); returns error on built-in panel — external-display check pending | SkyLightAPI / DisplayController / rotation submenu |
+| `SLSDisplaySetUnderscan(displayID, float scale)` | ⚠️ 2-arg `CGError` + `float` signature (confirmed via SkyLight disassembly); `UnderscanController` fails closed until verified on TV hardware | SkyLightAPI / UnderscanController |
+| `IODPDeviceCreateWithService(CFAllocatorRef, io_service_t)` | ✅ 2-arg CF-create signature (confirmed via IOKit disassembly; caller releases via `CFRelease`) | `fbd_iodp.c` / IODPAPI |
+| `CGVirtualDisplay*` (`CoreGraphics.framework`, ObjC runtime via `FBDCGVD*` shims) | ℹ️ legacy fallback (macOS 13–15); classes live in `CoreGraphics.framework` (not `VirtualDisplay.framework`), reached via `NSClassFromString` | `fbd_virtual_display.c` / CGVirtualDisplayAPI |
 
 ## Tier 5 (verified)
 
@@ -55,17 +58,11 @@ and FOSS implementations (lunar, displayplacer).
 | Sparkle 2.9.5 (public, SPM) | ✅ linked; SUFeedURL configured (repo appcast), updater active when signed | UpdaterController |
 | `CoreDisplay_DisplayCreateInfoDictionary` | ✅ live-verified (rich display info; no IODisplayEDID for built-in panel on macOS 27) | EDIDController fallback |
 
-## Not yet declared (Tier 3+)
+## Removed / superseded private symbols
 
-| API | Purpose | Tier |
-|---|---|---|
-| `SLSGetDisplayModeMinRefreshRate`, `SLSIsDisplayModeProMotion / VRR` | VRR/ProMotion metadata | 2→3 |
-| `IOAVServiceSetVirtualEDIDMode` | EDID override (Apple Silicon) | 4 |
-| `CGVirtualDisplay*` classes (`VirtualDisplay.framework`, dlopen — absent on macOS 26+) | virtual displays on macOS 13–15 only (not runtime-testable here) | 3 |
-| `ColorSyncDeviceSetCustomProfiles` | color profiles / HDR color mode | 4 |
-| `CBBlueLightClient`, `CBTrueToneClient` (CoreBrightness, ObjC runtime lookup) | Night Shift / True Tone | 5 |
-
-| `SLSSetDisplayRotation(cid, displayID, rotation)` + `SLDisplayRotation` | ⚠️ **declared + wired (UI + `fbdcli rotate`), returns status 1001 for the built-in on macOS 27** — graceful failure; external-display check pending | SkyLightAPI / DisplayController / rotation submenu |
+- `IOMobileFramebuffer*`: removed from `fbd_private_api.h` and `Package.swift` (entitlement-gated `kIOReturnNotPrivileged`, never reachable from unentitled builds).
+- `VirtualDisplay.framework` fabricated C typedefs (`CGVirtualDisplayCreate`, etc.): replaced by real `CoreGraphics.framework` ObjC runtime shims (`FBDCGVD*`) in `Sources/CPrivateAPI/fbd_virtual_display.c`.
+- `ColorSyncDeviceSetCustomProfiles` and `IOAVServiceSetVirtualEDIDMode`: already declared and wired in Tier 4 (`ColorProfileController`, `EDIDController`).
 
 ## DisplayPort link / DPCD / DSC — located 2026-10-14
 
@@ -327,10 +324,10 @@ results, a DDC reply from a second monitor, and the connection behaviours above.
   future reader does not go looking for a missing entry.
 
 - ObjC classes are always reached via `NSClassFromString` + runtime messaging (never static link). Class names verified at runtime via `NSClassFromString` on macOS 27.
-- `VirtualDisplay.framework` does not exist on macOS 27 beta — Tier 3 must use the SidecarCore path there.
-- DDC (IOAVService) is Apple Silicon only and **does not work under Rosetta** — guarded by `IOAVServiceAPI.isAppleSilicon`. The transport's reply validation, read cache, read quarantine and topology hold are audited against didriksg/Crisp v1.7.1 in `docs/ddc-equivalence.md`.
+- `CGVirtualDisplay*` classes live in `CoreGraphics.framework` (macOS 13–15 legacy fallback via `NSClassFromString` in `fbd_virtual_display.c`), not a separate `VirtualDisplay.framework`. macOS 26+ uses the SkyLight `SLVirtualDisplay` path (`VirtualDisplayAPI`).
+- DDC (IOAVService) is Apple Silicon only and **does not work under Rosetta** — guarded by `IOAVServiceAPI.isAppleSilicon` and `IOAVServiceAPI.isRunningUnderRosetta`. The transport's reply validation, read cache, read quarantine and topology hold are audited against didriksg/Crisp v1.7.1 in `docs/ddc-equivalence.md`.
 - **Built-in display disconnect is a hardware hazard, not an API one.** On Macs with the base M3 chip (M3 MacBook Air, entry-level M3 MacBook Pro) Apple repurposed the built-in panel's connection for clamshell two-display support, so a soft-disconnected built-in display may not come back without a reboot. `CGSConfigureDisplayEnabled` is fine there; the machine is not. `BuiltInDisconnectGuard` refuses the disconnect on that hardware unless `Settings.allowBuiltInDisconnectOnAffectedMacs` is set. BetterDisplay ships the same guard (`_displayAllowDisconnectM3Builtin`, waydabber/BetterDisplay#4723).
 - **Mode capability queries are declared and wired** — `SLSGetDisplayModeMinRefreshRate`, `SLSIsDisplayModeVRR`, `SLSIsDisplayModeProMotion` (Tier 2→3, live-verified on macOS 27). Two traps worth keeping:
   - The mode argument is an **`IODisplayModeID`** (`CGDisplayCopyDisplayMode(_:).ioDisplayModeID`), **not** the CGS `displayModeNumber` that `CGSGetDisplayModeDescriptionOfLength` reports. A wrong number returns 0/false silently rather than erroring, so a bad mapping is indistinguishable from "this display has no VRR".
   - The queries require a **live WindowServer connection** and **crash a process that has none** — observed as signal 11 under xctest. They are therefore queried on demand (once per `fbdcli info`) and deliberately *not* stored on every `DisplayMode`, because populating models is a path the test suite exercises.
-- Direct linkage of `DisplayServices`/`SkyLight` uses `-F/System/Library/PrivateFrameworks` unsafeFlags in `Package.swift` (same pattern as lunar/displayplacer).
+- Direct linkage of `DisplayServices`/`SkyLight`/`CoreDisplay` uses `-F/System/Library/PrivateFrameworks` unsafeFlags in `Package.swift` (same pattern as lunar/displayplacer).

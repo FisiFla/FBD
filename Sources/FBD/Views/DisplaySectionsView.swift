@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
 @MainActor
 struct DisplaySectionsView: View {
     @ObservedObject var display: Display
+    @ObservedObject private var settings = SettingsObserver.shared
     /// Bumped after actions that other views read back (EDID / color-profile
     /// changes) so the whole row re-renders, e.g. the options menu's
     /// "Color Mode" checkmarks.
@@ -34,9 +35,9 @@ struct DisplaySectionsView: View {
 
     // MARK: EDID & color profile (Tier 4)
 
-    /// Held in @State so its per-instance factory-EDID capture survives across
-    /// body evaluations (same pattern as DisplayListView's controllers).
-    @State private var edidController = EDIDController()
+    /// Shared EDID controller so factory-EDID capture and quit-time restore
+    /// stay consistent between AppCore and the per-display UI.
+    private var edidController: EDIDController { EDIDController.shared }
     @State private var colorProfileController = ColorProfileController()
     @State private var confirmingEDIDOverride = false
     @State private var confirmingEDIDRestore = false
@@ -44,8 +45,9 @@ struct DisplaySectionsView: View {
     /// Per-instance view state, so it resets when the panel is rebuilt — which is fine, the
     /// curated list is the default anyone wants on opening.
     @State private var showAllModes = false
-    /// Exported EDID + parsed summary shown inside the EDID disclosure.
+    /// Exported EDID + parsed summary + cached hex dump shown inside the EDID disclosure.
     @State private var edidData: Data?
+    @State private var edidHexText: String = ""
     @State private var edidSummary: EDIDParser.ParsedEDID?
     /// Last EDID action result ("…applied", "…failed") for inline feedback.
     @State private var edidStatus: String?
@@ -200,7 +202,7 @@ struct DisplaySectionsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 ScrollView([.vertical, .horizontal]) {
-                    Text(hexDump(edidData))
+                    Text(edidHexText)
                         .font(.system(.caption2, design: .monospaced))
                         .fixedSize(horizontal: true, vertical: false)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -332,6 +334,7 @@ struct DisplaySectionsView: View {
         blend.isEnabled.toggle()
         Settings.setFloorBlend(blend, for: display.identityKey)
         DisplayController.shared.setFloorBlend(blend.isEnabled, threshold: nil, for: display)
+        refreshTick += 1
     }
 
     // MARK: - Connection
@@ -390,6 +393,7 @@ struct DisplaySectionsView: View {
         } else {
             controller.rememberDisconnect(for: display)
         }
+        refreshTick += 1
     }
 
     private func hiDPIMessage(for error: HiDPIOverrideError) -> String {
@@ -422,6 +426,7 @@ struct DisplaySectionsView: View {
             return
         }
         edidData = data
+        edidHexText = hexDump(data)
         edidSummary = EDIDParser.parse(data)
         edidStatus = String(localized: "Exported \(data.count)-byte EDID")
         edidStatusIsError = false
@@ -464,6 +469,7 @@ struct DisplaySectionsView: View {
             }
             if edidController.applyOverride(data, for: display) {
                 edidData = data
+                edidHexText = hexDump(data)
                 edidSummary = EDIDParser.parse(data)
                 edidStatus = String(localized: "Override applied (\(data.count) bytes)")
                 edidStatusIsError = false
@@ -535,7 +541,7 @@ struct DisplaySectionsView: View {
                                 refreshTick += 1
                             }
                         }
-                        .disabled(colorProfileController.defaultProfile(for: display) == nil)
+                        .disabled(current == nil)
                     }
                 }
             }

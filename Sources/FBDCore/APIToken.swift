@@ -59,8 +59,13 @@ public enum APIToken {
     ) -> Bool {
         guard let signature, !expected.isEmpty else { return false }
         let parts = signature.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0] == "v1", let timestamp = Int(parts[1]),
-              abs(now.timeIntervalSince1970 - TimeInterval(timestamp)) <= signatureWindow else {
+        guard parts.count == 3, parts[0] == "v1", let timestamp = Int(parts[1]) else {
+            return false
+        }
+        // Localhost clock only: allow up to 2 s future skew and `signatureWindow` (30 s)
+        // in the past so the total replay window stays ~30 s rather than 60 s.
+        let age = now.timeIntervalSince1970 - TimeInterval(timestamp)
+        guard age >= -2, age <= signatureWindow else {
             return false
         }
         // Compared through `matches`, so timing says nothing about the MAC.

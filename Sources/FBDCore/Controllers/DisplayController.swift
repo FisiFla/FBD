@@ -224,11 +224,14 @@ public final class DisplayController {
         let liveIDs = Set(ids)
         VirtualDisplayRegistry.shared.prune(keeping: liveIDs)
         autoConfigureAttempted = autoConfigureAttempted.intersection(liveIDs)
+        brightnessObserver.prune(keeping: liveIDs)
+        for (oldID, oldDisplay) in byID where !liveIDs.contains(oldID) {
+            ddc.resetReadHealth(for: oldDisplay.identityKey)
+        }
         let vanished = brightnessDebounceWorkItems.keys.filter { !liveIDs.contains($0) }
         for id in vanished {
             brightnessDebounceWorkItems[id]?.cancel()
             brightnessDebounceWorkItems[id] = nil
-            brightnessObserver.unobserve(displayID: id)
         }
 
         NotificationCenter.default.post(name: .fbdDisplaysChanged, object: nil)
@@ -248,6 +251,7 @@ public final class DisplayController {
     /// debounced write is asynchronous; DDC delivery is confirmed by read-back).
     @discardableResult
     public func setBrightness(_ value: Double, on display: Display) -> Bool {
+        guard value.isFinite else { return false }
         let clamped = min(max(value, 0), 1)
         guard display.appleBrightnessAvailable || display.ddcAvailable else {
             log.warning("setBrightness: no control path for \(display.id)")
@@ -273,6 +277,28 @@ public final class DisplayController {
             execute: workItem
         )
         return true
+    }
+
+    /// Immediate (non-debounced) brightness write for teardown/restore paths
+    /// such as `LockDimController.stop()`, where process exit could outrun a
+    /// debounced work item.
+    @discardableResult
+    public func setBrightnessImmediate(_ value: Double, on display: Display) -> Bool {
+        guard value.isFinite else { return false }
+        let clamped = min(max(value, 0), 1)
+        guard display.appleBrightnessAvailable || display.ddcAvailable else { return false }
+        brightnessDebounceWorkItems[display.id]?.cancel()
+        brightnessDebounceWorkItems[display.id] = nil
+        guard combined.set(clamped, on: display) else { return false }
+        Settings.setStoredBrightness(clamped, for: display.identityKey)
+        display.updateBrightness(clamped)
+        NotificationCenter.default.post(name: .fbdDisplayUpdated, object: nil, userInfo: ["displayID": display.id])
+        return true
+    }
+
+    /// Current user screen-filter parameters active for a display (`.neutral` when none).
+    public func activeScreenFilter(for display: Display) -> ScreenFilterParams {
+        overlay.activeScreenFilter(for: display.id)
     }
 
     /// Current brightness 0…1 and updates `display.brightness`.
@@ -401,9 +427,17 @@ public final class DisplayController {
     /// is committed permanently (like System Settings' Apply).
     @discardableResult
     public func setOrigin(_ origin: CGPoint, for display: Display) -> Bool {
+        guard origin.x.isFinite, origin.y.isFinite,
+              let x = Int32(exactly: origin.x.rounded()),
+              let y = Int32(exactly: origin.y.rounded()) else {
+            return false
+        }
         var config: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&config) == .success, let config,
-              CGConfigureDisplayOrigin(config, display.id, Int32(origin.x), Int32(origin.y)) == .success else {
+        guard CGBeginDisplayConfiguration(&config) == .success, let config else {
+            return false
+        }
+        guard CGConfigureDisplayOrigin(config, display.id, x, y) == .success else {
+            CGCancelDisplayConfiguration(config)
             return false
         }
         return CGCompleteDisplayConfiguration(config, .permanently) == .success

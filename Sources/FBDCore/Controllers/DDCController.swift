@@ -69,7 +69,7 @@ public final class DDCController {
     /// exists for the display.
     public func isAvailable(for display: Display) -> Bool {
         guard isPlatformSupported() else { return false }
-        return external.avService(for: display) != nil
+        return external.hasAVService(for: display)
     }
 
     /// Whether DDC traffic is currently paused for a display topology change.
@@ -172,6 +172,11 @@ public final class DDCController {
     /// `paced` is false for the follow-up reads of one operation: the panel
     /// reads four features in one pass, and giving each of them its own
     /// pacing slot would quadruple the wait for no benefit.
+    /// Clear quarantine/read-health state for a display that disconnected or reconnected.
+    public func resetReadHealth(for identityKey: String) {
+        readHealth.reset(identityKey)
+    }
+
     private func vcpValueOnQueue(
         _ code: UInt8,
         for display: Display,
@@ -186,11 +191,20 @@ public final class DDCController {
         if paced { waitForReadSlot(for: key) }
         let attempts = max(1, Settings.ddcReadRetries + 1)
         for attempt in 1...attempts {
+            guard !queuePool.isPaused else {
+                log.notice("readVCP: DDC traffic is paused — aborting retries for \(display.id)")
+                return nil
+            }
+            guard !readHealth.isQuarantined(key) else {
+                log.notice("readVCP: display \(display.id) entered quarantine — aborting remaining retries")
+                return nil
+            }
             if let value = attemptVCPRead(code, for: display) {
                 cacheRead(code, value: value, for: key)
                 return value
             }
             if attempt < attempts {
+                guard !queuePool.isPaused, !readHealth.isQuarantined(key) else { return nil }
                 log.debug("readVCP: attempt \(attempt)/\(attempts) failed for \(display.id) (code \(String(format: "0x%02X", code))) — retrying")
                 Thread.sleep(forTimeInterval: 0.05)
             }
@@ -286,6 +300,9 @@ public final class DDCController {
                 self.log.warning("writeVCP failed for \(display.id) (code \(String(format: "0x%02X", code)))")
                 return
             }
+            // Re-invalidate after the deferred write lands: a read that executed
+            // while this write was waiting for its cooldown slot cached the old value.
+            self.invalidateCachedRead(code, for: key)
         }
         return true
     }
@@ -344,6 +361,7 @@ public final class DDCController {
     /// Asynchronous — returns whether the write was accepted for delivery.
     @discardableResult
     public func setFeature(_ feature: DDCFeature, value: Double, for display: Display) -> Bool {
+        guard value.isFinite else { return false }
         let raw: UInt16
         if feature.isContinuous {
             let clamped = min(max(value, 0), 1)

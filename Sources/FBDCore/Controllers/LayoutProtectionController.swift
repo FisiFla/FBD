@@ -20,6 +20,11 @@ public final class LayoutProtectionController {
 
     public init() {}
 
+    deinit {
+        restoreWorkItem?.cancel()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
     public var hasSavedArrangement: Bool {
         !Settings.loadLayoutAnchors().isEmpty
     }
@@ -31,9 +36,14 @@ public final class LayoutProtectionController {
             log.warning("saveCurrentArrangement: no active displays")
             return
         }
-        let anchors = ids.map { id -> LayoutAnchor in
+        let anchors = ids.compactMap { id -> LayoutAnchor? in
             let origin = CGDisplayBounds(id).origin
-            return LayoutAnchor(displayID: id, x: Int32(origin.x), y: Int32(origin.y))
+            guard origin.x.isFinite, origin.y.isFinite,
+                  let x = Int32(exactly: origin.x.rounded()),
+                  let y = Int32(exactly: origin.y.rounded()) else {
+                return nil
+            }
+            return LayoutAnchor(displayID: id, x: x, y: y)
         }
         Settings.saveLayoutAnchors(anchors)
         log.debug("saved arrangement of \(anchors.count) display(s)")
@@ -63,32 +73,43 @@ public final class LayoutProtectionController {
             log.warning("apply: no anchors")
             return false
         }
+        let onlineAnchors = anchors.filter { CGDisplayIsOnline($0.displayID) != 0 }
+        guard !onlineAnchors.isEmpty else {
+            log.warning("apply: no anchor matches an online display")
+            return false
+        }
+        // Skip CGCompleteDisplayConfiguration when every online display is
+        // already at its target origin — otherwise applying an arrangement
+        // triggers `.fbdDisplaysChanged`, which re-schedules `restoreArrangement`
+        // in a permanent 1 Hz reconfiguration loop.
+        let alreadyAligned = onlineAnchors.allSatisfy { anchor in
+            let origin = CGDisplayBounds(anchor.displayID).origin
+            return Int32(exactly: origin.x.rounded()) == anchor.x
+                && Int32(exactly: origin.y.rounded()) == anchor.y
+        }
+        if alreadyAligned {
+            log.debug("apply: arrangement already matches for \(onlineAnchors.count) display(s)")
+            return true
+        }
         var config: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&config) == .success, let config else {
             log.warning("apply: CGBeginDisplayConfiguration failed")
             return false
         }
-        var restored = 0
-        for anchor in anchors where CGDisplayIsOnline(anchor.displayID) != 0 {
+        for anchor in onlineAnchors {
             let status = CGConfigureDisplayOrigin(config, anchor.displayID, anchor.x, anchor.y)
             guard status == .success else {
                 log.warning("apply: CGConfigureDisplayOrigin failed for \(anchor.displayID): \(status.rawValue)")
                 CGCancelDisplayConfiguration(config)
                 return false
             }
-            restored += 1
-        }
-        guard restored > 0 else {
-            log.warning("apply: no anchor matches an online display")
-            CGCancelDisplayConfiguration(config)
-            return false
         }
         let complete = CGCompleteDisplayConfiguration(config, .permanently)
         guard complete == .success else {
             log.warning("apply: CGCompleteDisplayConfiguration failed: \(complete.rawValue)")
             return false
         }
-        log.debug("applied arrangement for \(restored) display(s)")
+        log.debug("applied arrangement for \(onlineAnchors.count) display(s)")
         return true
     }
 

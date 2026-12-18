@@ -8,6 +8,7 @@ import SwiftUI
 /// which would split one setting across several and allow a partial write.
 @MainActor
 struct OSDStyleSection: View {
+    @ObservedObject private var settingsObserver = SettingsObserver.shared
     @State private var style = OSDStyle.load()
 
     var body: some View {

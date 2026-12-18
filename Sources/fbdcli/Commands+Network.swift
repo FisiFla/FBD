@@ -87,10 +87,12 @@ func cmdTV(args: [String]) -> Int32 {
     // A word that *is* a brand is always read as a brand, so the shorthand can
     // never shadow the explicit form.
     var args = args
+    var savedZone: String?
     if let first = args.first,
        NetworkDevice.Brand(rawValue: first.lowercased()) == nil,
        let device = NetworkDeviceRegistry.device(named: first) {
         args = [device.brand.rawValue, device.host] + Array(args.dropFirst())
+        savedZone = device.zone
     }
     switch TVCommandValidation.parse(args) {
     case .failure(let failure):
@@ -105,7 +107,7 @@ func cmdTV(args: [String]) -> Int32 {
         case .philips:
             return cmdTVPhilips(host: command.host, action: command.action)
         case .yamaha:
-            return cmdTVYamaha(host: command.host, action: command.action)
+            return cmdTVYamaha(host: command.host, zone: savedZone, action: command.action)
         }
     }
 }
@@ -135,36 +137,55 @@ func printTVResult(brand: String, host: String, action: TVCommand.Action, ok: Bo
 @MainActor
 func cmdTVLG(host: String, action: TVCommand.Action) -> Int32 {
     let tv = LGWebOSController()
-    let semaphore = DispatchSemaphore(value: 0)
+    defer { tv.disconnect() }
+    let lock = NSLock()
+    let connectSem = DispatchSemaphore(value: 0)
     var connectOK = false
     var connectInfo = ""
-    let savedKey = Settings.tvLGClientKey.isEmpty ? nil : Settings.tvLGClientKey
+    let existingKey = Settings.tvLGClientKey(forHost: host)
+    let savedKey = existingKey.isEmpty ? nil : existingKey
     tv.connect(host: host, clientKey: savedKey) { ok, info in
+        lock.lock()
         connectOK = ok
         connectInfo = info ?? ""
-        semaphore.signal()
+        lock.unlock()
+        connectSem.signal()
     }
-    _ = semaphore.wait(timeout: .now() + 20)
-    if Settings.tvLGClientKey.isEmpty, !connectInfo.isEmpty {
-        Settings.tvLGClientKey = connectInfo
-        print("client key persisted for future connections")
-    }
-    guard connectOK else {
-        print("tv lg \(host): connection failed — \(connectInfo.isEmpty ? "no reply" : connectInfo)")
+    _ = connectSem.wait(timeout: .now() + 20)
+    lock.lock()
+    let ok = connectOK
+    let info = connectInfo
+    lock.unlock()
+    guard ok else {
+        print("tv lg \(host): connection failed — \(info.isEmpty ? "no reply" : info)")
         print("note: requires the TV to be powered on and in network mode (accept the pairing prompt on the TV if this is the first connection)")
         return 2
     }
+    if existingKey.isEmpty, !info.isEmpty {
+        Settings.setTVLGClientKey(info, forHost: host)
+        print("client key persisted for future connections")
+    }
+    let cmdSem = DispatchSemaphore(value: 0)
     var commandResult: Bool?
+    let onCommand: (Bool) -> Void = { succeeded in
+        lock.lock()
+        commandResult = succeeded
+        lock.unlock()
+        cmdSem.signal()
+    }
     switch action {
     case .volume(let level):
-        tv.setVolume(level) { commandResult = $0 }
+        tv.setVolume(level, completion: onCommand)
     case .power:
-        tv.powerOn { commandResult = $0 }
+        tv.powerOn(completion: onCommand)
     case .input(let name):
-        tv.setInput(name) { commandResult = $0 }
+        tv.setInput(name, completion: onCommand)
     }
-    _ = semaphore.wait(timeout: .now() + 10)
-    return printTVResult(brand: "lg", host: host, action: action, ok: commandResult)
+    _ = cmdSem.wait(timeout: .now() + 10)
+    lock.lock()
+    let result = commandResult
+    lock.unlock()
+    return printTVResult(brand: "lg", host: host, action: action, ok: result)
 }
 
 /// `tv samsung <host> [volume <v>|power|input <name>]` — Samsung Tizen
@@ -173,33 +194,51 @@ func cmdTVLG(host: String, action: TVCommand.Action) -> Int32 {
 @MainActor
 func cmdTVSamsung(host: String, action: TVCommand.Action) -> Int32 {
     let tv = TizenController()
-    let semaphore = DispatchSemaphore(value: 0)
+    defer { tv.disconnect() }
+    let lock = NSLock()
+    let connectSem = DispatchSemaphore(value: 0)
     var connectOK = false
     var connectInfo = ""
     tv.connect(host: host) { ok, info in
+        lock.lock()
         connectOK = ok
         connectInfo = info ?? ""
-        semaphore.signal()
+        lock.unlock()
+        connectSem.signal()
     }
     // First pairing shows a dialog on the TV; the controller waits up to 60 s.
-    _ = semaphore.wait(timeout: .now() + 65)
-    guard connectOK else {
-        print("tv samsung \(host): connection failed — \(connectInfo.isEmpty ? "no reply" : connectInfo)")
+    _ = connectSem.wait(timeout: .now() + 65)
+    lock.lock()
+    let ok = connectOK
+    let info = connectInfo
+    lock.unlock()
+    guard ok else {
+        print("tv samsung \(host): connection failed — \(info.isEmpty ? "no reply" : info)")
         print("note: requires the TV to be powered on and in network mode (accept the pairing dialog on the TV if prompted)")
         return 2
     }
+    let cmdSem = DispatchSemaphore(value: 0)
     var commandResult: Bool?
+    let onCommand: (Bool) -> Void = { succeeded in
+        lock.lock()
+        commandResult = succeeded
+        lock.unlock()
+        cmdSem.signal()
+    }
     switch action {
     case .volume(let level):
-        tv.setVolume(level) { commandResult = $0 }
+        tv.setVolume(level, completion: onCommand)
     case .power:
-        tv.sendKey("KEY_POWER") { commandResult = $0 }
+        tv.sendKey("KEY_POWER", completion: onCommand)
     case .input:
-        tv.sendKey("KEY_SOURCE") { commandResult = $0 }
+        tv.sendKey("KEY_SOURCE", completion: onCommand)
     }
     // setVolume presses keys up to ~12 s; give the sequence room to finish.
-    _ = semaphore.wait(timeout: .now() + 30)
-    return printTVResult(brand: "samsung", host: host, action: action, ok: commandResult)
+    _ = cmdSem.wait(timeout: .now() + 30)
+    lock.lock()
+    let result = commandResult
+    lock.unlock()
+    return printTVResult(brand: "samsung", host: host, action: action, ok: result)
 }
 
 /// `tv philips <host> [volume <v>|power|input <name>]` — Philips Android TV
@@ -231,9 +270,10 @@ func cmdTVPhilips(host: String, action: TVCommand.Action) -> Int32 {
 /// 80). Volume is the raw YXC scale 0…161 (0.5 dB steps); the CLI passes the
 /// 0…100 value through (clamped by the controller).
 @MainActor
-func cmdTVYamaha(host: String, action: TVCommand.Action) -> Int32 {
+func cmdTVYamaha(host: String, zone: String? = nil, action: TVCommand.Action) -> Int32 {
     let tv = YamahaAVRController()
     tv.host = host
+    tv.zone = zone
     let semaphore = DispatchSemaphore(value: 0)
     var commandResult: Bool?
     let completion: (Bool) -> Void = { ok in

@@ -131,6 +131,15 @@ public protocol LockDimApplying: AnyObject {
     func currentBrightness() -> Double?
     /// Apply a brightness 0…1.
     func setBrightness(_ value: Double)
+    /// Apply a brightness 0…1 immediately without DDC write debouncing (used
+    /// on teardown so process exit cannot outrun a debounced restore).
+    func setBrightnessImmediate(_ value: Double)
+}
+
+public extension LockDimApplying {
+    func setBrightnessImmediate(_ value: Double) {
+        setBrightness(value)
+    }
 }
 
 /// Default adapter: read/write the *main* display's brightness through the
@@ -164,6 +173,17 @@ public final class MainDisplayLockDimAdapter: LockDimApplying {
                 return
             }
             controller.setBrightness(value, on: display)
+        }
+    }
+
+    public func setBrightnessImmediate(_ value: Double) {
+        let log = log
+        onMain { controller in
+            guard let display = Self.targetDisplay(in: controller) else {
+                log.warning("no display to restore — skipping immediate brightness write")
+                return
+            }
+            controller.setBrightnessImmediate(value, on: display)
         }
     }
 
@@ -231,6 +251,13 @@ public final class LockDimController {
         self.applier = applier
     }
 
+    deinit {
+        let center = DistributedNotificationCenter.default()
+        for observer in observers {
+            center.removeObserver(observer)
+        }
+    }
+
     // MARK: - Persistence
 
     /// The persisted policy, clamped. Absent keys fall back to disabled and the
@@ -286,7 +313,7 @@ public final class LockDimController {
             center.removeObserver(observer)
         }
         observers.removeAll()
-        apply(machine.restoreRecorded())
+        apply(machine.restoreRecorded(), immediate: true)
     }
 
     // MARK: - Event handling
@@ -304,10 +331,13 @@ public final class LockDimController {
             apply(machine.restoreRecorded())
             return
         }
-        apply(machine.handle(event, policy: policy, currentBrightness: applier.currentBrightness()))
+        // Only read current brightness on lock (unlock restores the recorded
+        // value and never needs an extra DDC I2C round-trip).
+        let current = event == .screenLocked ? applier.currentBrightness() : nil
+        apply(machine.handle(event, policy: policy, currentBrightness: current))
     }
 
-    private func apply(_ action: LockDimAction) {
+    private func apply(_ action: LockDimAction, immediate: Bool = false) {
         switch action {
         case .none:
             break
@@ -318,7 +348,11 @@ public final class LockDimController {
             }
             applier.setBrightness(value)
         case .restore(let value):
-            applier.setBrightness(value)
+            if immediate {
+                applier.setBrightnessImmediate(value)
+            } else {
+                applier.setBrightness(value)
+            }
             defaults.removeObject(forKey: Self.preDimKey)
         }
     }
@@ -329,6 +363,7 @@ public final class LockDimController {
     func restorePersistedPreDim() {
         guard machine.recordedBrightness == nil,
               let saved = defaults.object(forKey: Self.preDimKey) as? Double,
+              saved.isFinite,
               applier.currentBrightness() != nil else { return }
         applier.setBrightness(min(max(saved, 0), 1))
         defaults.removeObject(forKey: Self.preDimKey)

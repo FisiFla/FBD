@@ -40,6 +40,7 @@ public enum XDRBoostPlanner {
         softwareEnabled: Bool,
         preferences: BrightnessPreferences? = nil
     ) -> Plan {
+        guard value.isFinite else { return .fail }
         let clamped = min(max(value, 0), 1)
 
         var top = Double(max(maxNits, 0))

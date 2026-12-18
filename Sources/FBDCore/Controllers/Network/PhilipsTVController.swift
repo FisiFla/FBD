@@ -47,6 +47,10 @@ public final class PhilipsTVController {
         session = URLSession(configuration: config, delegate: nil, delegateQueue: operationQueue)
     }
 
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
     // MARK: - Pairing
 
     /// Start pairing: POST /pair/request. On success the TV shows a 4-digit PIN;
@@ -120,7 +124,7 @@ public final class PhilipsTVController {
                 return
             }
             guard !self.host.isEmpty,
-                  let url = URL(string: "http://\(NetworkHost.bracketed(self.host)):1926\(path)") else {
+                  let url = NetworkHost.buildURL(scheme: "http", host: self.host, port: 1926, path: path) else {
                 completion(false, "invalid host")
                 return
             }

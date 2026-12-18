@@ -15,15 +15,10 @@ private let log = Logger(subsystem: "dev.fisifla.fbd", category: "VirtualDisplay
 public enum VirtualDisplayAPI {
     private static func takeError(_ ptr: UnsafeMutableRawPointer?) -> NSError? {
         guard let ptr else { return nil }
-        // Read the framework error WITHOUT taking ownership of it. The SL
-        // framework's NSError** lifetime differs per failure path (the second
-        // virtual-display create over-released a takeRetainedValue'd error,
-        // crashing at the autorelease-pool drain: "-[NSError release] sent to
-        // deallocated instance"). Copying the description via CF never
-        // retains/releases the framework-owned object.
-        let cfError = unsafeBitCast(ptr, to: CFError.self)
-        let message = CFErrorCopyDescription(cfError) as String? ?? "unknown error"
-        return NSError(domain: NSCocoaErrorDomain, code: 0, userInfo: [NSLocalizedDescriptionKey: message])
+        // Objective-C NSError** out-parameters are +0 (autoreleased). Use
+        // Unmanaged.takeUnretainedValue() so ARC balances retain/release cleanly
+        // without over-releasing at autorelease-pool drain and without UB.
+        return Unmanaged<NSError>.fromOpaque(ptr).takeUnretainedValue()
     }
     /// P3 chromaticities used for virtual display configs (macOS 26+ path).
     public static let p3Chromaticities = fbd_chromaticities(
@@ -43,6 +38,8 @@ public enum VirtualDisplayAPI {
     public final class VirtualDisplayHandle {
         let ref: AnyObject
         public let displayID: CGDirectDisplayID
+        private let lock = NSLock()
+        private var destroyed = false
 
         init?(ref: AnyObject?, displayID: CGDirectDisplayID) {
             guard let ref else { return nil }
@@ -51,20 +48,36 @@ public enum VirtualDisplayAPI {
         }
 
         public func apply(settings: AnyObject) -> Bool {
+            lock.lock()
+            let isDestroyed = destroyed
+            lock.unlock()
+            guard !isDestroyed else { return false }
             var err: UnsafeMutableRawPointer?
             let result = FBDVDApplySettings(
                 Unmanaged.passUnretained(ref).toOpaque(),
                 Unmanaged.passUnretained(settings).toOpaque(),
                 &err
-            ) != 0
-            if let error = VirtualDisplayAPI.takeError(err) {
+            )
+            // Per Cocoa Error Handling Guidelines, *error is only meaningful on failure.
+            if !result, let error = VirtualDisplayAPI.takeError(err) {
                 log.warning("applySettings failed: \(error.localizedDescription)")
             }
             return result
         }
 
         public func destroy() {
+            lock.lock()
+            guard !destroyed else {
+                lock.unlock()
+                return
+            }
+            destroyed = true
+            lock.unlock()
             FBDVDDestroy(Unmanaged.passUnretained(ref).toOpaque())
+        }
+
+        deinit {
+            destroy()
         }
     }
 
@@ -129,7 +142,12 @@ public enum VirtualDisplayAPI {
             fbd_size_i(w: points.width, h: points.height),
             Float(refreshRate),
             &err
-        ) else { return nil }
+        ) else {
+            if let error = takeError(err) {
+                log.warning("makeMode failed: \(error.localizedDescription)")
+            }
+            return nil
+        }
         return Unmanaged<AnyObject>.fromOpaque(mode).takeRetainedValue()
     }
 
@@ -154,7 +172,12 @@ public enum VirtualDisplayAPI {
                 rotations,
                 &err
             )
-        }) else { return nil }
+        }) else {
+            if let error = takeError(err) {
+                log.warning("makeSettings failed: \(error.localizedDescription)")
+            }
+            return nil
+        }
         return Unmanaged<AnyObject>.fromOpaque(settings).takeRetainedValue()
     }
 }

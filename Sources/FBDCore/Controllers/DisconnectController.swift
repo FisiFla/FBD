@@ -100,6 +100,10 @@ public final class DisconnectController: DisplayEnabling {
         self.enabler = enabler
     }
 
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
     // MARK: - Remembered disconnects
 
     /// Whether the display is remembered as "keep disconnected".
@@ -146,13 +150,14 @@ public final class DisconnectController: DisplayEnabling {
     /// unless the user has set the explicit override — see `BuiltInDisconnectGuard`.
     @discardableResult
     public func setEnabled(_ enabled: Bool, displayID: CGDirectDisplayID) -> Bool {
-        if enabled {
-            // The user re-enabled it: the "keep it off" request is over.
-            forgetRememberedDisconnect(for: displayID)
-        }
-        if !enabled, CGDisplayIsBuiltin(displayID) != 0, !BuiltInDisconnectGuard.builtInDisconnectAllowed {
+        if !enabled, CGDisplayIsBuiltin(displayID) != 0, !allowsBuiltInDisconnect() {
             log.error("refusing to disconnect built-in display \(displayID): this Mac's built-in display may not reconnect without a reboot (override in Settings)")
             return false
+        }
+        if enabled {
+            // Drop the "keep it off" preference on explicit re-enable intent,
+            // even if the display is currently absent/unreachable.
+            forgetRememberedDisconnect(for: displayID)
         }
         do {
             // Hold the DDC bus while the topology changes: WindowServer's
@@ -279,7 +284,7 @@ public final class DisconnectController: DisplayEnabling {
         }
 
         let wantsOff = docked == .turnOff
-            || (autoDisconnectBuiltInOnExternal() && externalActive)
+            || (autoDisconnectBuiltInOnExternal() && externalActive && allowsBuiltInDisconnect())
 
         if wantsOff {
             if builtInOn, !builtInDisabledByUs {

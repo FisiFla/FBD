@@ -203,8 +203,33 @@ final class HTTPServerTests: XCTestCase {
 
     func testRequestsWithOriginHeaderAreRejected() throws {
         let port = startServer()
-        let r = raw(port, "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nOrigin: https://evil.example\r\n\r\n")
-        XCTAssertTrue(r.hasPrefix("HTTP/1.1 403"), "got: \(r)")
+        for request in [
+            "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nOrigin: https://evil.example\r\n\r\n",
+            "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nOrigin:\r\n\r\n",
+        ] {
+            let r = raw(port, request)
+            XCTAssertTrue(r.hasPrefix("HTTP/1.1 403"), "got: \(r)")
+        }
+        XCTAssertTrue(received.isEmpty)
+    }
+
+    func testDuplicateHostOrInvalidFramingHeadersAreRejected() throws {
+        let port = startServer()
+        let dupHost = raw(port, "GET /api/health HTTP/1.1\r\nHost: evil.example\r\nHost: 127.0.0.1:\(port)\r\n\r\n")
+        XCTAssertTrue(dupHost.hasPrefix("HTTP/1.1 400"), "got: \(dupHost)")
+
+        let dupOrigin = raw(port, "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nOrigin: https://evil.example\r\nOrigin:\r\n\r\n")
+        XCTAssertTrue(dupOrigin.hasPrefix("HTTP/1.1 400"), "got: \(dupOrigin)")
+
+        let negCL = raw(port, "POST /api/displays HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nContent-Length: -1\r\n\r\n")
+        XCTAssertTrue(negCL.hasPrefix("HTTP/1.1 400"), "got: \(negCL)")
+
+        let dupCL = raw(port, "POST /api/displays HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\n{}")
+        XCTAssertTrue(dupCL.hasPrefix("HTTP/1.1 400"), "got: \(dupCL)")
+
+        let chunked = raw(port, "POST /api/displays HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+        XCTAssertTrue(chunked.hasPrefix("HTTP/1.1 400"), "got: \(chunked)")
+
         XCTAssertTrue(received.isEmpty)
     }
 
@@ -396,12 +421,23 @@ final class HTTPServerTests: XCTestCase {
                 port: NWEndpoint.Port(rawValue: port)!,
                 using: .tcp
             )
+            let closedLock = NSLock()
             var closed = false
+            let markClosed = {
+                closedLock.lock()
+                closed = true
+                closedLock.unlock()
+            }
+            let isClosed = { () -> Bool in
+                closedLock.lock()
+                defer { closedLock.unlock() }
+                return closed
+            }
             connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, isComplete, _ in
-                if data == nil, isComplete { closed = true }
+                if data == nil, isComplete { markClosed() }
             }
             connection.stateUpdateHandler = { state in
-                if case .failed = state { closed = true }
+                if case .failed = state { markClosed() }
             }
             connection.start(queue: .global())
             // Some blobs intentionally never finish (truncated): send then
@@ -412,7 +448,7 @@ final class HTTPServerTests: XCTestCase {
                 connection.send(content: blob, completion: .contentProcessed { _ in })
             }
             let deadline = Date().addingTimeInterval(0.05)
-            while !closed, Date() < deadline {
+            while !isClosed(), Date() < deadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.005))
             }
             connection.cancel()

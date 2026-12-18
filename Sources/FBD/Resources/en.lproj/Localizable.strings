@@ -37,7 +37,7 @@
 "Disable display" = "Disable display";
 "Re-enable display" = "Re-enable display";
 "Display will go dark until re-enabled." = "Display will go dark until re-enabled.";
-"Arrange displays from the Settings per-display tab" = "Arrange displays from the Settings per-display tab";
+"Arrange displays in Settings → Displays" = "Arrange displays in Settings → Displays";
 
 /* Sections */
 "Display Groups" = "Display Groups";
@@ -271,6 +271,7 @@
 "Clear LUT" = "Clear LUT";
 "Automation" = "Automation";
 "Shell command" = "Shell command";
+"Notification message" = "Notification message";
 "URL" = "URL";
 "Event" = "Event";
 "Enabled" = "Enabled";
@@ -346,7 +347,7 @@
 "Color Profile" = "Color Profile";
 "Could not read EDID for this display" = "Could not read EDID for this display";
 "DDC control is unavailable under Rosetta — run FBD natively (arm64) for full functionality." = "DDC control is unavailable under Rosetta — run FBD natively (arm64) for full functionality.";
-"DDC input source (VCP 0x60), 1–15" = "DDC input source (VCP 0x60), 1–15";
+"DDC input source (VCP 0x60), e.g. 15 = DP1, 17 = HDMI1, 27 = USB-C" = "DDC input source (VCP 0x60), e.g. 15 = DP1, 17 = HDMI1, 27 = USB-C";
 "Delete this group?" = "Delete this group?";
 "Disable" = "Disable";
 "Disconnect" = "Disconnect";
@@ -361,7 +362,7 @@
 "Failed to apply override" = "Failed to apply override";
 "Failed to restore factory EDID" = "Failed to restore factory EDID";
 "Failed — EDID override requires Apple Silicon" = "Failed — EDID override requires Apple Silicon";
-"Manual override: a raw DDC input source (VCP 0x60) between 1 and 15" = "Manual override: a raw DDC input source (VCP 0x60) between 1 and 15";
+"Manual override: raw DDC input source (VCP 0x60), e.g. 15 = DP1, 17 = HDMI1, 27 = USB-C" = "Manual override: raw DDC input source (VCP 0x60), e.g. 15 = DP1, 17 = HDMI1, 27 = USB-C";
 "More options" = "More options";
 "Name" = "Name";
 "No current resolution to record." = "No current resolution to record.";
@@ -381,6 +382,7 @@
 "Set as Main Display" = "Set as Main Display";
 "Settings…" = "Settings…";
 "Show FBD" = "Show FBD";
+"Hide FBD" = "Hide FBD";
 "Show in Settings" = "Show in Settings";
 "Stop PiP / Stream" = "Stop PiP / Stream";
 "Switch between the HiDPI and standard variant of the current resolution" = "Switch between the HiDPI and standard variant of the current resolution";

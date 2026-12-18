@@ -79,6 +79,10 @@ public final class ResolutionController {
     /// picks the mode with the same pixelsWide/pixelsHigh and the refresh rate
     /// nearest to `hz`, preferring HiDPI on ties.
     public func setRefreshRate(_ hz: Double, for display: Display) {
+        guard hz.isFinite, hz > 0 else {
+            log.warning("setRefreshRate: invalid refresh rate \(hz) for \(display.id)")
+            return
+        }
         guard let current = currentMode(for: display) else {
             log.warning("setRefreshRate: no current mode for \(display.id)")
             return

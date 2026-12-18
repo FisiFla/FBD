@@ -65,21 +65,23 @@ public enum SkyLightAPI {
         Int(SLSMainConnectionID())
     }
 
-    /// Ask the WindowServer to re-detect connected displays. Used after
-    /// configuration changes (mode apply, virtual display add/remove).
     /// Rotate a display: degrees must be a multiple of 90; mapped to the
     /// SLS 0-3 rotation steps (0 = normal, 1 = 90° clockwise, 2 = 180°, 3 = 270°).
     /// Returns the current rotation in degrees (0/90/180/270) on success.
     public static func setRotation(_ degrees: Int, for displayID: CGDirectDisplayID) -> Int? {
         let steps = ((degrees % 360) + 360) % 360 / 90
-        guard SLSMainConnectionID() != 0 else { return nil }
-        let error = SLSSetDisplayRotation(SLSMainConnectionID(), Int32(displayID), Int32(steps))
+        guard mainConnectionID != 0 else { return nil }
+        let error = SLSSetDisplayRotation(displayID, Int32(steps))
         guard error == .success else { return nil }
-        return Int(SLDisplayRotation(SLSMainConnectionID(), Int32(displayID))) * 90
+        return Int(CGDisplayRotation(displayID).rounded())
     }
 
+    /// Ask the WindowServer to re-detect connected displays. Used after
+    /// configuration changes (mode apply, virtual display add/remove).
     public static func detectDisplays() {
-        let status = SLSDetectDisplays(Int32(mainConnectionID))
+        let cid = mainConnectionID
+        guard cid != 0 else { return }
+        let status = SLSDetectDisplays(Int32(cid))
         if status != .success {
             log.warning("SLSDetectDisplays failed: \(status.rawValue)")
         }
@@ -102,10 +104,13 @@ public enum SkyLightAPI {
         modeNumber: Int32
     ) -> (minRefreshRate: Double, isVRR: Bool, isProMotion: Bool)? {
         guard mainConnectionID != 0 else { return nil }
+        var minRate: Float = 0
+        let minStatus = SLSGetDisplayModeMinRefreshRate(displayID, modeNumber, &minRate)
+        let minRefresh = minStatus == .success ? Double(minRate) : 0
         return (
-            Double(SLSGetDisplayModeMinRefreshRate(Int32(displayID), modeNumber)),
-            SLSIsDisplayModeVRR(Int32(displayID), modeNumber) != 0,
-            SLSIsDisplayModeProMotion(Int32(displayID), modeNumber) != 0
+            minRefresh,
+            SLSIsDisplayModeVRR(displayID, modeNumber) != 0,
+            SLSIsDisplayModeProMotion(displayID, modeNumber) != 0
         )
     }
 
@@ -151,7 +156,7 @@ public enum SkyLightAPI {
     public static func presets(for displayID: CGDirectDisplayID) -> [XDRPreset] {
         var result: [XDRPreset] = []
         for index in 0..<32 {
-            guard let data = SLSDisplayCopyPresetData(Int32(displayID), Int32(index))?.takeRetainedValue() as? [String: Any] else {
+            guard let data = SLSDisplayCopyPresetData(displayID, Int32(index))?.takeRetainedValue() as? [String: Any] else {
                 // Stop at the first truly empty slot beyond the valid range.
                 if index > 16 { break }
                 continue
@@ -163,7 +168,7 @@ public enum SkyLightAPI {
 
     /// The factory default preset index (0 on the built-in XDR display).
     public static func factoryDefaultPresetIndex(for displayID: CGDirectDisplayID) -> Int {
-        let index = SLSDisplayGetFactoryDefaultPresetIndex(Int32(displayID))
+        let index = SLSDisplayGetFactoryDefaultPresetIndex(displayID)
         return Int(index)
     }
 
@@ -172,7 +177,7 @@ public enum SkyLightAPI {
     /// after a successful SetActivePresetIndex (verified by probe) — the active
     /// preset is therefore derived from SLSDisplayCopyActivePreset instead.
     public static func activePresetIndex(for displayID: CGDirectDisplayID) -> Int? {
-        guard let active = SLSDisplayCopyActivePreset(Int32(displayID))?.takeRetainedValue() as? [String: Any] else {
+        guard let active = SLSDisplayCopyActivePreset(displayID)?.takeRetainedValue() as? [String: Any] else {
             return nil
         }
         let activeUID = active["PresetUniqueID"] as? Data
@@ -199,7 +204,7 @@ public enum SkyLightAPI {
     /// Activate a preset by index. Returns false on failure.
     @discardableResult
     public static func setActivePreset(_ index: Int, for displayID: CGDirectDisplayID) -> Bool {
-        let status = SLSDisplaySetActivePresetIndex(Int32(displayID), Int32(index))
+        let status = SLSDisplaySetActivePresetIndex(displayID, Int32(index))
         if status != 0 {
             log.warning("SLSDisplaySetActivePresetIndex(\(index)) failed: \(status)")
         }
@@ -209,8 +214,11 @@ public enum SkyLightAPI {
     /// Write a preset's data dictionary back to the display.
     @discardableResult
     public static func setPresetData(_ data: [String: Any], index: Int, for displayID: CGDirectDisplayID) -> Bool {
-        SLSDisplaySetPresetData(Int32(displayID), Int32(index), data as CFDictionary)
-        return true
+        let status = SLSDisplaySetPresetData(displayID, Int32(index), data as CFDictionary)
+        if status != .success {
+            log.warning("SLSDisplaySetPresetData(\(index)) failed: \(status.rawValue)")
+        }
+        return status == .success
     }
 
     /// Build an upscaled preset from a base preset's raw dictionary (pure — unit-tested).
@@ -232,29 +240,43 @@ public enum SkyLightAPI {
 
     /// Restore the original data of a preset (used when disabling upscaling).
     public static func restorePresetData(_ original: [String: Any], index: Int, for displayID: CGDirectDisplayID) {
-        SLSDisplaySetPresetData(Int32(displayID), Int32(index), original as CFDictionary)
+        let status = SLSDisplaySetPresetData(displayID, Int32(index), original as CFDictionary)
+        if status != .success {
+            log.warning("SLSDisplaySetPresetData(restore \(index)) failed: \(status.rawValue)")
+        }
     }
 
-    // MARK: - HDR mode
+    // MARK: - HDR mode & underscan
 
     /// Whether the display supports the HDR framebuffer mode (external HDR
     /// displays report true; the built-in XDR reports false on macOS 27).
     public static func supportsHDRMode(_ displayID: CGDirectDisplayID) -> Bool {
-        SLSDisplaySupportsHDRMode(Int32(displayID)) != 0
+        SLSDisplaySupportsHDRMode(displayID) != 0
     }
 
     public static func isHDRModeEnabled(_ displayID: CGDirectDisplayID) -> Bool {
-        SLSDisplayIsHDRModeEnabled(Int32(displayID)) != 0
+        SLSDisplayIsHDRModeEnabled(displayID) != 0
     }
 
     /// Force the HDR framebuffer mode (16-bpc extended luminance range).
     @discardableResult
     public static func setHDRModeEnabled(_ enabled: Bool, displayID: CGDirectDisplayID) -> Bool {
-        let status = SLSDisplaySetHDRModeEnabled(Int32(displayID), enabled)
+        let status = SLSDisplaySetHDRModeEnabled(displayID, enabled)
         if status != 0 {
             log.warning("SLSDisplaySetHDRModeEnabled(\(enabled)) failed: \(status)")
         }
         return status == 0
+    }
+
+    /// Set underscan amount (float in s0). Returns whether WindowServer accepted it.
+    @discardableResult
+    public static func setUnderscan(_ amount: Float, for displayID: CGDirectDisplayID) -> Bool {
+        guard amount.isFinite else { return false }
+        let status = SLSDisplaySetUnderscan(displayID, amount)
+        if status != .success {
+            log.warning("SLSDisplaySetUnderscan(\(amount)) failed for display \(displayID): \(status.rawValue)")
+        }
+        return status == .success
     }
 
     // MARK: - Helpers
@@ -264,7 +286,7 @@ public enum SkyLightAPI {
             index: index,
             name: (data["PresetName"] as? String) ?? "Preset \(index)",
             isValid: (data["PresetValid"] as? Int) == 1,
-            isWritable: SLSDisplayIsPresetWritable(Int32(displayID), Int32(index)) != 0,
+            isWritable: SLSDisplayIsPresetWritable(displayID, Int32(index)) != 0,
             maxSDRLuminance: (data["PresetMaxSDRLuminance"] as? Int) ?? 0,
             maxHDRLuminance: (data["PresetMaxHDRLuminance"] as? Int) ?? 0,
             maxSliderBrightness: (data["PresetHostMaxSliderBrightness"] as? Int) ?? 0,

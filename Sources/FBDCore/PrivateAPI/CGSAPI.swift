@@ -12,16 +12,18 @@ public enum CGSAPI {
     /// displays; callers wanting only active displays should prefer CGGetActiveDisplayList.
     public static func displayList() throws -> [CGDirectDisplayID] {
         var count: Int32 = 0
-        var status = CGSGetDisplayList(16, nil, &count)
-        guard status == .success, count > 0 else {
+        var status = CGSGetDisplayList(0, nil, &count)
+        guard status == .success else {
             throw PrivateAPIError.status("CGSGetDisplayList", status.rawValue)
         }
+        guard count > 0 else { return [] }
         var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
         status = displays.withUnsafeMutableBufferPointer { buffer in
             CGSGetDisplayList(Int32(buffer.count), buffer.baseAddress, &count)
         }
         guard status == .success else { throw PrivateAPIError.status("CGSGetDisplayList", status.rawValue) }
-        return Array(displays.prefix(Int(count)))
+        let safeCount = max(0, min(Int(count), displays.count))
+        return Array(displays.prefix(safeCount))
     }
 
     public static func currentModeNumber(for displayID: CGDirectDisplayID) throws -> Int32 {

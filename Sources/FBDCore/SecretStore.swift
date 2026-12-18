@@ -1,14 +1,33 @@
 import Foundation
 import Security
 
+/// Outcome of reading a secret from `SecretStore`.
+/// Distinguishing `.notFound` from `.unavailable` prevents callers from
+/// regenerating or overwriting an existing secret when Keychain access is
+/// temporarily denied or locked.
+enum SecretReadResult: Equatable {
+    case found(String)
+    case notFound
+    case unavailable(OSStatus)
+}
+
 /// Storage for small secrets (API token, TV pairing key). Behind a protocol so
 /// tests never touch the real login keychain.
 protocol SecretStore {
-    /// nil when absent or unreadable.
+    /// Typed read distinguishing absence from access errors.
+    func readResult(account: String) -> SecretReadResult
+    /// Convenience view: nil when absent or unreadable.
     func read(account: String) -> String?
     @discardableResult
     func write(_ value: String, account: String) -> Bool
     func delete(account: String)
+}
+
+extension SecretStore {
+    func read(account: String) -> String? {
+        if case .found(let value) = readResult(account: account) { return value }
+        return nil
+    }
 }
 
 /// Generic-password Keychain items, shared by the app and fbdcli via a fixed
@@ -26,14 +45,22 @@ struct KeychainSecretStore: SecretStore {
         ]
     }
 
-    func read(account: String) -> String? {
+    func readResult(account: String) -> SecretReadResult {
         var q = query(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
-              let data = out as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecItemNotFound {
+            return .notFound
+        }
+        guard status == errSecSuccess else {
+            return .unavailable(status)
+        }
+        guard let data = out as? Data, let text = String(data: data, encoding: .utf8) else {
+            return .unavailable(errSecDecode)
+        }
+        return .found(text)
     }
 
     func write(_ value: String, account: String) -> Bool {

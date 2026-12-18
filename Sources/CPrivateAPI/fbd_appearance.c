@@ -17,6 +17,7 @@
  instant flip when it is absent.
  */
 
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <stdbool.h>
 
@@ -26,56 +27,54 @@ typedef bool (*fbd_appearance_get_fn)(void);
 typedef void (*fbd_appearance_set_fn)(bool);
 typedef void (*fbd_appearance_set_notifying_fn)(bool, bool);
 
-/* dlopen once; the handle is deliberately never closed. */
-static void *fbd_appearance_handle(void) {
-    static void *handle = NULL;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
-    }
-    return handle;
+typedef struct {
+    fbd_appearance_get_fn get;
+    fbd_appearance_set_fn set;
+    fbd_appearance_set_notifying_fn set_notifying;
+} fbd_appearance_syms_t;
+
+/* dlopen + dlsym once; thread-safe across concurrent callers. */
+static const fbd_appearance_syms_t *fbd_appearance_syms(void) {
+    static dispatch_once_t once;
+    static fbd_appearance_syms_t syms = { NULL, NULL, NULL };
+    dispatch_once(&once, ^{
+        void *handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_LOCAL);
+        if (handle != NULL) {
+            syms.get = (fbd_appearance_get_fn)dlsym(handle, "SLSGetAppearanceThemeLegacy");
+            syms.set = (fbd_appearance_set_fn)dlsym(handle, "SLSSetAppearanceThemeLegacy");
+            syms.set_notifying = (fbd_appearance_set_notifying_fn)dlsym(handle, "SLSSetAppearanceThemeNotifying");
+        }
+    });
+    return &syms;
 }
 
 bool FBDAppearanceAvailable(void) {
-    void *handle = fbd_appearance_handle();
-    if (handle == NULL) {
-        return false;
-    }
-    return dlsym(handle, "SLSGetAppearanceThemeLegacy") != NULL
-        && dlsym(handle, "SLSSetAppearanceThemeLegacy") != NULL;
+    const fbd_appearance_syms_t *syms = fbd_appearance_syms();
+    return syms->get != NULL && (syms->set != NULL || syms->set_notifying != NULL);
 }
 
 bool FBDAppearanceIsDark(bool *out) {
-    void *handle = fbd_appearance_handle();
-    if (handle == NULL || out == NULL) {
+    const fbd_appearance_syms_t *syms = fbd_appearance_syms();
+    if (syms->get == NULL || out == NULL) {
         return false;
     }
-    fbd_appearance_get_fn get = (fbd_appearance_get_fn)dlsym(handle, "SLSGetAppearanceThemeLegacy");
-    if (get == NULL) {
-        return false;
-    }
-    *out = get();
+    *out = syms->get();
     return true;
 }
 
 bool FBDAppearanceSetDark(bool on, bool animated) {
-    void *handle = fbd_appearance_handle();
-    if (handle == NULL) {
-        return false;
+    const fbd_appearance_syms_t *syms = fbd_appearance_syms();
+    if (animated && syms->set_notifying != NULL) {
+        syms->set_notifying(on, true);
+        return true;
     }
-    if (animated) {
-        fbd_appearance_set_notifying_fn setNotifying =
-            (fbd_appearance_set_notifying_fn)dlsym(handle, "SLSSetAppearanceThemeNotifying");
-        if (setNotifying != NULL) {
-            setNotifying(on, true);
-            return true;
-        }
+    if (syms->set != NULL) {
+        syms->set(on);
+        return true;
     }
-    fbd_appearance_set_fn set = (fbd_appearance_set_fn)dlsym(handle, "SLSSetAppearanceThemeLegacy");
-    if (set == NULL) {
-        return false;
+    if (syms->set_notifying != NULL) {
+        syms->set_notifying(on, false);
+        return true;
     }
-    set(on);
-    return true;
+    return false;
 }

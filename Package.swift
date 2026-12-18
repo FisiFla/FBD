@@ -28,7 +28,6 @@ let package = Package(
                     "-framework", "DisplayServices",
                     "-framework", "SkyLight",
                     "-framework", "CoreDisplay",
-                    "-framework", "IOMobileFramebuffer",
                 ])
             ]
         ),
@@ -56,6 +55,7 @@ let package = Package(
         .testTarget(name: "FBDCLIParserTests", dependencies: ["FBDCLIParser", "FBDCore"]),
         // App Intents / Shortcuts (Tier 5).
         .target(name: "FBDIntents", dependencies: ["FBDCore"]),
+        .testTarget(name: "FBDIntentsTests", dependencies: ["FBDIntents", "FBDCore"]),
         .testTarget(name: "FBDCoreTests", dependencies: ["FBDCore"]),
         // UI-layer logic (PanelModel etc.). Executable targets are @testable-importable on macOS.
         .testTarget(name: "FBDAppTests", dependencies: ["FBD"]),

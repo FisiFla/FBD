@@ -37,6 +37,10 @@
 	<string>13.2</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>FBD uses Apple Events when you ask to install or remove administrator-protected HiDPI smooth-scaling overrides.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>FBD connects to smart TVs and AV receivers on your local network when you configure network display control.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>SUFeedURL</key>

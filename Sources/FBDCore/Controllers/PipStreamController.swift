@@ -152,6 +152,9 @@ public final class PipStreamController: NSObject, NSWindowDelegate {
     /// (#14). Idle unless a stream asks for it *and* the experimental setting
     /// allows it.
     private let containment = CursorContainmentController()
+    /// Session ID that activated `containment`, so stopping that stream stops
+    /// containment even if another non-contained stream is still active.
+    private var containedSessionID: String?
 
     /// Frames delivered across every live capture; 0 when idle. Lets a caller
     /// observe the per-stream frame-rate cap rather than only request it.
@@ -246,6 +249,7 @@ public final class PipStreamController: NSObject, NSWindowDelegate {
             // setting must allow it.
             if containCursor, Settings.experimentalCursorContainment, case .display(let capturedID) = source {
                 containment.start(keepingPointerOff: capturedID)
+                containedSessionID = source.identifier
             }
             return true
         } catch {
@@ -339,14 +343,16 @@ public final class PipStreamController: NSObject, NSWindowDelegate {
     /// cannot race the async capture setup (which re-checks `isCurrentPipSession`).
     private func teardownPip() {
         for id in Array(sessions.keys) { teardownPip(sessionID: id) }
+        containedSessionID = nil
         containment.stop()
     }
 
     private func teardownPip(sessionID: String) {
         guard let session = sessions.removeValue(forKey: sessionID) else { return }
-        // Containment watches one display at a time, so it only stops once the last
-        // stream that could have asked for it has gone.
-        if sessions.isEmpty { containment.stop() }
+        if containedSessionID == sessionID || sessions.isEmpty {
+            containedSessionID = nil
+            containment.stop()
+        }
         session.stop()
     }
 
@@ -618,13 +624,32 @@ private final class PipSession: NSObject, SCStreamOutput, SCStreamDelegate {
             let config = makeConfiguration(width: size.0, height: size.1, fps: fps)
             let newStream = SCStream(filter: filter, configuration: config, delegate: self)
             try newStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-            stateLock.withLock { stream = newStream }
+            let alreadyStopping = stateLock.withLock { () -> Bool in
+                if _isStopping { return true }
+                stream = newStream
+                return false
+            }
+            if alreadyStopping {
+                try? newStream.removeStreamOutput(self, type: .screen)
+                return
+            }
             // Async startCapture (the completion variant is deprecated).
             Task { @MainActor [weak self, newStream] in
                 guard let self else { return }
                 do {
                     try await newStream.startCapture()
-                    self.stateLock.withLock { self._isCapturing = true }
+                    let stoppedMidStart = self.stateLock.withLock { () -> Bool in
+                        if self._isStopping { return true }
+                        self._isCapturing = true
+                        return false
+                    }
+                    if stoppedMidStart || self.owner?.isCurrentPipSession(self) != true {
+                        try? newStream.removeStreamOutput(self, type: .screen)
+                        try? await newStream.stopCapture()
+                        self.stateLock.withLock {
+                            if self.stream === newStream { self.stream = nil }
+                        }
+                    }
                 } catch {
                     self.fail("startCapture failed: \(error.localizedDescription)")
                 }
@@ -725,8 +750,19 @@ private final class PipSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        stateLock.withLock { _deliveredFrames += 1 }
-        renderer.render(pixelBuffer: pixelBuffer, in: metalView)
+        let stopping = stateLock.withLock { () -> Bool in
+            if _isStopping { return true }
+            _deliveredFrames += 1
+            return false
+        }
+        guard !stopping else { return }
+        // Hop to main so NSView/CAMetalLayer bounds/drawableSize access stays
+        // strictly on the main thread (AppKit thread-safety requirement).
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard !self.stateLock.withLock({ self._isStopping }) else { return }
+            self.renderer.render(pixelBuffer: pixelBuffer, in: self.metalView)
+        }
     }
 
     /// Frames the capture has actually delivered. The frame-rate cap is the only
@@ -763,11 +799,11 @@ private final class PipRenderer {
     private let pipelineState: MTLRenderPipelineState
     private let sampler: MTLSamplerState
     private let textureCache: CVMetalTextureCache
-    private let filterBuffer: MTLBuffer
-    private let fitScaleBuffer: MTLBuffer
+    private let filterLock = NSLock()
+    private var currentFilter = FilterParams(brightness: 1, contrast: 1, saturation: 1)
 
-    /// MSL: centered quad scaled to aspect-fit the source into the view;
-    /// the fragment shader applies the filter uniforms to the captured color.
+    /// MSL: true 6-vertex unit quad scaled to aspect-fit the source into the
+    /// view without extending into the letterbox bars.
     private static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
@@ -785,11 +821,14 @@ private final class PipRenderer {
 
     vertex PipVertexOut pip_vert(uint vid [[vertex_id]],
                                  constant float2 &fitScale [[buffer(1)]]) {
-        // Two triangles covering the clip space quad.
-        float2 pos = float2(float((vid << 1) & 2), float(vid & 2));
+        const float2 quad[6] = {
+            float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
+            float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
+        };
+        float2 pos = quad[vid % 6];
         PipVertexOut out;
-        // Scale the fullscreen quad down so the source aspect ratio fits
-        // inside the view (letterbox bars stay clear-black).
+        // Scale the unit quad [-1, 1]^2 so the source aspect ratio fits cleanly
+        // inside the view (letterbox bars remain clear-black).
         out.position = float4((pos * 2.0 - 1.0) * fitScale, 0.0, 1.0);
         // Captured pixels are top-left origin; Metal NDC is bottom-left.
         out.uv = float2(pos.x, 1.0 - pos.y);
@@ -850,24 +889,18 @@ private final class PipRenderer {
             throw PipError.metalSetupFailed
         }
         self.textureCache = cache
-
-        guard let filterBuffer = device.makeBuffer(length: 16, options: .storageModeShared),
-              let fitScaleBuffer = device.makeBuffer(length: 16, options: .storageModeShared) else {
-            throw PipError.metalSetupFailed
-        }
-        self.filterBuffer = filterBuffer
-        self.fitScaleBuffer = fitScaleBuffer
     }
 
     func setFilter(_ filter: VideoFilter) {
         let params = FilterParams(
-            brightness: Float(filter.brightness),
-            contrast: Float(filter.contrast),
-            saturation: Float(filter.saturation)
+            brightness: Float(filter.brightness.isFinite ? filter.brightness : 1),
+            contrast: Float(filter.contrast.isFinite ? filter.contrast : 1),
+            saturation: Float(filter.saturation.isFinite ? filter.saturation : 1)
         )
-        filterBuffer.contents().storeBytes(of: params, as: FilterParams.self)
+        filterLock.withLock { currentFilter = params }
     }
 
+    @MainActor
     func render(pixelBuffer: CVPixelBuffer, in view: MTKView) {
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
@@ -891,8 +924,8 @@ private final class PipRenderer {
         let viewAspect = layer.drawableSize.width / layer.drawableSize.height
         let quadY = min(CGFloat(1), viewAspect / sourceAspect)
         let quadX = quadY * sourceAspect / viewAspect
-        let fitScale = SIMD2<Float>(Float(quadX), Float(quadY))
-        fitScaleBuffer.contents().storeBytes(of: fitScale, as: SIMD2<Float>.self)
+        var fitScale = SIMD2<Float>(Float(quadX), Float(quadY))
+        var filter = filterLock.withLock { currentFilter }
 
         var cvTexture: CVMetalTexture?
         let status = CVMetalTextureCacheCreateTextureFromImage(
@@ -919,8 +952,9 @@ private final class PipRenderer {
             return
         }
         encoder.setRenderPipelineState(pipelineState)
-        encoder.setFragmentBuffer(filterBuffer, offset: 0, index: 0)
-        encoder.setVertexBuffer(fitScaleBuffer, offset: 0, index: 1)
+        // Inline bytes eliminate CPU/GPU data races on shared MTLBuffers.
+        encoder.setFragmentBytes(&filter, length: MemoryLayout<FilterParams>.stride, index: 0)
+        encoder.setVertexBytes(&fitScale, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
         encoder.setFragmentTexture(texture, index: 0)
         encoder.setFragmentSamplerState(sampler, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)

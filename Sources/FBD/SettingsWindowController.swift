@@ -6,15 +6,23 @@ import SwiftUI
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let shared = SettingsWindowController()
     private var window: NSWindow?
+    private var isObserving = false
+    private var currentPage: SettingsView.SettingsPage = .displays
+    private var currentDisplayID: CGDirectDisplayID?
 
     var isVisible: Bool { window?.isVisible ?? false }
 
-    /// Starts answering `.fbdOpenSettings`. A selector-based observer runs synchronously on the
-    /// posting thread (always main here), without `MainActor.assumeIsolated`, which is macOS 14+.
+    /// Starts answering `.fbdOpenSettings`. Idempotent.
     func startObserving() {
+        guard !isObserving else { return }
+        isObserving = true
         NotificationCenter.default.addObserver(
             self, selector: #selector(openSettings(_:)), name: .fbdOpenSettings, object: nil
         )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     /// userInfo: `"tab"` (a page name, see `SettingsPage.named`) and `"displayID"` (an `NSNumber`).
@@ -25,14 +33,20 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func show(page: SettingsView.SettingsPage = .displays, displayID: CGDirectDisplayID? = nil) {
-        let root = SettingsView(targetDisplayID: displayID, initialPage: page)
         if let window {
-            // Assigning a content view controller resizes the window to the view's fitting size;
-            // keep the frame the user left it at.
-            let frame = window.frame
-            window.contentViewController = Self.hostingController(root)
-            window.setFrame(frame, display: false)
+            // If the window is already visible on the requested page/display,
+            // bring it forward without rebuilding the SwiftUI view hierarchy
+            // (preserving any in-progress text field edits).
+            if !window.isVisible || page != currentPage || displayID != currentDisplayID {
+                let root = SettingsView(targetDisplayID: displayID, initialPage: page)
+                let frame = window.frame
+                window.contentViewController = Self.hostingController(root)
+                window.setFrame(frame, display: false)
+                currentPage = page
+                currentDisplayID = displayID
+            }
         } else {
+            let root = SettingsView(targetDisplayID: displayID, initialPage: page)
             let w = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 760, height: 600),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -52,6 +66,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             }
             w.contentMinSize = Self.minimumSize
             window = w
+            currentPage = page
+            currentDisplayID = displayID
         }
         NSApplication.shared.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

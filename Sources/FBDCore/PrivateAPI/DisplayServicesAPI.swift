@@ -8,8 +8,69 @@ private let log = Logger(subsystem: "dev.fisifla.fbd", category: "DisplayService
 // MARK: - Brightness-change notification registry (file scope: the C callback
 // must not capture context).
 
-private var brightnessCallbacks: [CGDirectDisplayID: (CGDirectDisplayID, Double) -> Void] = [:]
-private let brightnessRegistryLock = NSLock()
+private final class BrightnessCallbackRegistry: @unchecked Sendable {
+    private let callbackLock = NSLock()
+    private let registrationLock = NSLock()
+    private var callbacks: [CGDirectDisplayID: (CGDirectDisplayID, Double) -> Void] = [:]
+    private var registered: Set<CGDirectDisplayID> = []
+
+    func handler(for id: CGDirectDisplayID) -> ((CGDirectDisplayID, Double) -> Void)? {
+        callbackLock.lock()
+        defer { callbackLock.unlock() }
+        return callbacks[id]
+    }
+
+    func register(
+        displayID: CGDirectDisplayID,
+        callback: @escaping (CGDirectDisplayID, Double) -> Void
+    ) -> Bool {
+        registrationLock.lock()
+        defer { registrationLock.unlock() }
+
+        let observer = UnsafeMutableRawPointer(bitPattern: UInt(displayID))
+        if registered.contains(displayID) {
+            // Update callback in place; DisplayServices registration is already active.
+            callbackLock.lock()
+            callbacks[displayID] = callback
+            callbackLock.unlock()
+            return true
+        }
+
+        callbackLock.lock()
+        callbacks[displayID] = callback
+        callbackLock.unlock()
+
+        let status = DisplayServicesRegisterForBrightnessChangeNotifications(
+            displayID,
+            observer,
+            displayServicesBrightnessCallback
+        )
+        if status != 0 {
+            log.warning("DisplayServicesRegisterForBrightnessChangeNotifications failed: \(status)")
+            callbackLock.lock()
+            callbacks.removeValue(forKey: displayID)
+            callbackLock.unlock()
+            return false
+        }
+        registered.insert(displayID)
+        return true
+    }
+
+    func unregister(displayID: CGDirectDisplayID) {
+        registrationLock.lock()
+        defer { registrationLock.unlock() }
+
+        let observer = UnsafeMutableRawPointer(bitPattern: UInt(displayID))
+        if registered.remove(displayID) != nil {
+            DisplayServicesUnregisterForBrightnessChangeNotifications(displayID, observer)
+        }
+        callbackLock.lock()
+        callbacks.removeValue(forKey: displayID)
+        callbackLock.unlock()
+    }
+}
+
+private let brightnessRegistry = BrightnessCallbackRegistry()
 
 private func displayServicesBrightnessCallback(
     _ center: CFNotificationCenter?,
@@ -18,16 +79,12 @@ private func displayServicesBrightnessCallback(
     _ object: UnsafeRawPointer?,
     _ userInfo: CFDictionary?
 ) {
-    guard let observer else { return }
-    let id = CGDirectDisplayID(UInt(bitPattern: observer))
+    guard let observer, let id = CGDirectDisplayID(exactly: UInt(bitPattern: observer)) else { return }
     guard let value = (userInfo as NSDictionary?)?["value"] as? Double else {
         log.debug("brightness notification without value for \(id)")
         return
     }
-    brightnessRegistryLock.lock()
-    let handler = brightnessCallbacks[id]
-    brightnessRegistryLock.unlock()
-    handler?(id, value)
+    brightnessRegistry.handler(for: id)?(id, value)
 }
 
 /// Typed wrappers over DisplayServices.framework (Apple display brightness).
@@ -88,25 +145,10 @@ public enum DisplayServicesAPI {
         displayID: CGDirectDisplayID,
         callback: @escaping (CGDirectDisplayID, Double) -> Void
     ) -> Bool {
-        brightnessRegistryLock.lock()
-        brightnessCallbacks[displayID] = callback
-        brightnessRegistryLock.unlock()
-
-        let status = DisplayServicesRegisterForBrightnessChangeNotifications(displayID, displayID, displayServicesBrightnessCallback)
-        if status != 0 {
-            log.warning("DisplayServicesRegisterForBrightnessChangeNotifications failed: \(status)")
-            brightnessRegistryLock.lock()
-            brightnessCallbacks.removeValue(forKey: displayID)
-            brightnessRegistryLock.unlock()
-            return false
-        }
-        return true
+        brightnessRegistry.register(displayID: displayID, callback: callback)
     }
 
     public static func unregisterForBrightnessChanges(displayID: CGDirectDisplayID) {
-        DisplayServicesUnregisterForBrightnessChangeNotifications(displayID, displayID)
-        brightnessRegistryLock.lock()
-        brightnessCallbacks.removeValue(forKey: displayID)
-        brightnessRegistryLock.unlock()
+        brightnessRegistry.unregister(displayID: displayID)
     }
 }

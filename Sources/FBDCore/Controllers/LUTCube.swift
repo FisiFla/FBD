@@ -67,28 +67,42 @@ public enum LUTCubeParser {
         return try parse(text)
     }
 
-    /// Read and parse a `.cube` file at `url`.
+    /// Read and parse a `.cube` file at `url` through a single file descriptor
+    /// (`open(O_RDONLY | O_NONBLOCK)` + `fstat` + bounded `read`), preventing
+    /// symlink TOCTOU swaps, device/FIFO hangs (`/dev/zero`), and unbounded RAM allocation.
     public static func parse(contentsOf url: URL) throws -> LUTCube {
-        // Checked BEFORE reading: `Data(contentsOf:)` on a device or FIFO
-        // (`/dev/zero`) never returns, and on a huge file it allocates the
-        // whole thing before the cap in `parse(_ data:)` can refuse it.
-        let values: URLResourceValues
-        do {
-            values = try url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        } catch {
-            throw LUTCubeError.unreadable(error.localizedDescription)
+        let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK)
+        guard fd >= 0 else {
+            throw LUTCubeError.unreadable(String(cString: strerror(errno)))
         }
-        guard values.isRegularFile == true, let bytes = values.fileSize else {
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0 else {
+            throw LUTCubeError.unreadable(String(cString: strerror(errno)))
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw LUTCubeError.unreadable("not a regular file")
         }
-        guard bytes <= maxBytes else {
-            throw LUTCubeError.tooLarge(bytes: bytes, limit: maxBytes)
+        let declaredSize = Int(st.st_size)
+        guard declaredSize <= maxBytes else {
+            throw LUTCubeError.tooLarge(bytes: declaredSize, limit: maxBytes)
         }
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch {
-            throw LUTCubeError.unreadable(error.localizedDescription)
+
+        var data = Data()
+        if declaredSize > 0 { data.reserveCapacity(declaredSize) }
+        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            if n == 0 { break }
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw LUTCubeError.unreadable(String(cString: strerror(errno)))
+            }
+            if data.count + n > maxBytes {
+                throw LUTCubeError.tooLarge(bytes: data.count + n, limit: maxBytes)
+            }
+            data.append(contentsOf: chunk[0..<n])
         }
         return try parse(data)
     }
@@ -137,7 +151,8 @@ public enum LUTCubeParser {
                 // Same domain for all three channels: min max.
                 sawAnyDirective = true
                 guard fields.count == 3,
-                      let low = Double(fields[1]), let high = Double(fields[2]) else {
+                      let low = Double(fields[1]), let high = Double(fields[2]),
+                      low.isFinite, high.isFinite else {
                     throw LUTCubeError.invalidDomain(line)
                 }
                 domainMin = SIMD3<Double>(low, low, low)
@@ -146,7 +161,8 @@ public enum LUTCubeParser {
             case "DOMAIN_MIN", "DOMAIN_MAX":
                 sawAnyDirective = true
                 guard fields.count == 4,
-                      let r = Double(fields[1]), let g = Double(fields[2]), let b = Double(fields[3]) else {
+                      let r = Double(fields[1]), let g = Double(fields[2]), let b = Double(fields[3]),
+                      r.isFinite, g.isFinite, b.isFinite else {
                     throw LUTCubeError.invalidDomain(line)
                 }
                 let triple = SIMD3<Double>(r, g, b)
@@ -163,7 +179,11 @@ public enum LUTCubeParser {
                     guard let component = Double(field), component.isFinite else {
                         throw LUTCubeError.invalidValue(line)
                     }
-                    rgb.append(Float(component))
+                    let f = Float(component)
+                    guard f.isFinite else {
+                        throw LUTCubeError.invalidValue(line)
+                    }
+                    rgb.append(f)
                 }
                 values.append(contentsOf: rgb)
             }
@@ -178,14 +198,19 @@ public enum LUTCubeParser {
         // directly.
         let span = domainMax - domainMin
         if span != SIMD3<Double>(1, 1, 1) || domainMin != SIMD3<Double>(0, 0, 0) {
-            guard span.x != 0, span.y != 0, span.z != 0 else {
-                throw LUTCubeError.invalidDomain("DOMAIN_MIN \(domainMin) == DOMAIN_MAX \(domainMax)")
+            guard span.x > 0, span.y > 0, span.z > 0,
+                  span.x.isFinite, span.y.isFinite, span.z.isFinite else {
+                throw LUTCubeError.invalidDomain("DOMAIN_MIN \(domainMin) >= DOMAIN_MAX \(domainMax)")
             }
             for index in values.indices {
                 let axis = index % 3
                 let minValue = axis == 0 ? domainMin.x : (axis == 1 ? domainMin.y : domainMin.z)
                 let spanValue = axis == 0 ? span.x : (axis == 1 ? span.y : span.z)
-                values[index] = Float((Double(values[index]) - minValue) / spanValue)
+                let normalized = Float((Double(values[index]) - minValue) / spanValue)
+                guard normalized.isFinite else {
+                    throw LUTCubeError.invalidValue("non-finite normalized LUT entry")
+                }
+                values[index] = normalized
             }
         }
 

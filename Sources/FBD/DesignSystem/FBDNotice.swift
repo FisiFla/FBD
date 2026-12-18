@@ -71,7 +71,7 @@ struct FBDNoticeBanner: View {
                     .fill(Color.orange.opacity(0.15))
             )
             .padding(.horizontal, FBDTheme.spacingM)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
         }
     }
 }

@@ -7,9 +7,6 @@ public enum Settings {
     /// Human-readable settings dump for support/debugging (one "key =
     /// value" per line, secrets masked). Safe to paste into a bug report.
     public static var debugSummary: String {
-        func mask(_ value: String) -> String {
-            value.count <= 8 ? "****" : String(value.prefix(4)) + "…"
-        }
         var lines: [String] = []
         func add(_ key: String, _ value: Any) {
             lines.append("\(key) = \(value)")
@@ -445,24 +442,44 @@ public enum Settings {
     /// Where secrets live (Keychain); swapped for an in-memory fake in tests.
     static var secretStore: SecretStore = KeychainSecretStore()
 
-    /// Read a secret from `store`, moving any legacy plaintext copy out of
-    /// `defaults` into it first. If the move fails the legacy value is kept
-    /// (and returned) rather than lost.
+    /// Read a secret from `store`, migrating a legacy plaintext copy out of
+    /// `defaults` ONLY when the Keychain item genuinely does not exist yet
+    /// (`.notFound`) AND the write to `store` succeeds. Fails closed when the
+    /// Keychain is locked/denied (`.unavailable`) or when migration cannot be
+    /// persisted — never returns an unpersisted UserDefaults secret.
     static func secret(account: String, store: SecretStore, defaults: UserDefaults) -> String? {
-        if let value = store.read(account: account), !value.isEmpty { return value }
-        guard let legacy = defaults.string(forKey: account), !legacy.isEmpty else { return nil }
-        if store.write(legacy, account: account) {
-            defaults.removeObject(forKey: account)
+        switch store.readResult(account: account) {
+        case .found(let value) where !value.isEmpty:
+            return value
+        case .unavailable:
+            return nil
+        case .found, .notFound:
+            break
         }
+        guard let legacy = defaults.string(forKey: account), !legacy.isEmpty else { return nil }
+        guard store.write(legacy, account: account) else {
+            // Keep the legacy copy intact so nothing is lost, but fail closed.
+            return nil
+        }
+        defaults.removeObject(forKey: account)
         return legacy
     }
 
     /// Existing token, or a fresh 256-bit one persisted to `store`. Fails
-    /// closed: returns "" (API unusable, every request 401) if secure random
-    /// bytes or persistence are unavailable — never a guessable fallback.
+    /// closed: returns "" (API unusable, every request 401) if the Keychain is
+    /// denied/unavailable or secure random bytes / persistence fail — never
+    /// overwrites an existing Keychain item on ACL denial.
     static func apiToken(store: SecretStore, defaults: UserDefaults) -> String {
-        if let token = secret(account: "httpAPIToken", store: store, defaults: defaults) {
-            return token
+        switch store.readResult(account: "httpAPIToken") {
+        case .found(let value) where !value.isEmpty:
+            return value
+        case .unavailable:
+            return ""
+        case .found, .notFound:
+            break
+        }
+        if let migrated = secret(account: "httpAPIToken", store: store, defaults: defaults) {
+            return migrated
         }
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
@@ -518,8 +535,27 @@ public enum Settings {
     @Storage(key: "customOSDEnabled", defaultValue: true)
     public static var customOSDEnabled: Bool
 
-    /// Persisted LG webOS client key (granted on first pairing). Kept in the
-    /// Keychain; a legacy plaintext defaults value is migrated on first read.
+    /// Persisted LG webOS client key scoped to a specific host so pairing keys
+    /// are never leaked over cleartext `ws://` to a different host.
+    public static func tvLGClientKey(forHost host: String) -> String {
+        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return "" }
+        return secretStore.read(account: "tvLGClientKey.\(normalized)") ?? ""
+    }
+
+    public static func setTVLGClientKey(_ key: String, forHost host: String) {
+        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return }
+        let account = "tvLGClientKey.\(normalized)"
+        if key.isEmpty {
+            secretStore.delete(account: account)
+        } else {
+            secretStore.write(key, account: account)
+        }
+    }
+
+    /// Persisted LG webOS client key (legacy global accessor). Kept in the
+    /// Keychain; new callers should use `tvLGClientKey(forHost:)`.
     public static var tvLGClientKey: String {
         get { secret(account: "tvLGClientKey", store: secretStore, defaults: defaults) ?? "" }
         set {
@@ -688,7 +724,7 @@ public enum Settings {
 
     public static func setCornerRadius(_ radius: Double, for identity: String) {
         let key = "cornerRadius.\(identity)"
-        if radius > 0 {
+        if radius.isFinite && radius > 0 {
             defaults.set(radius, forKey: key)
         } else {
             defaults.removeObject(forKey: key)
@@ -716,7 +752,7 @@ public enum Settings {
     public static func ddcFeatures(for identity: String) -> Set<UInt8> {
         let key = "ddcFeatures.\(identity)"
         let raw = defaults.array(forKey: key) as? [Int] ?? []
-        return Set(raw.map { UInt8($0) })
+        return Set(raw.compactMap { UInt8(exactly: $0) })
     }
 
     public static func setDDCFeatures(_ features: Set<UInt8>, for identity: String) {

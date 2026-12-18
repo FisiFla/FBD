@@ -62,9 +62,15 @@ public enum ReportRedaction {
     /// (`/System/Library/Displays`) identifies no one.
     public static func path(_ path: String) -> String {
         guard !path.isEmpty, path.hasPrefix("/") else { return path }
-        let home = NSHomeDirectory()
-        guard !home.isEmpty, path.hasPrefix(home) else { return path }
-        let remainder = String(path.dropFirst(home.count))
+        var home = NSHomeDirectory()
+        while home.count > 1 && home.hasSuffix("/") {
+            home.removeLast()
+        }
+        guard !home.isEmpty, home != "/" else { return path }
+        guard let range = path.range(of: home, options: [.anchored, .caseInsensitive]) else {
+            return path
+        }
+        let remainder = String(path[range.upperBound...])
         if remainder.isEmpty { return "~" }
         if remainder.hasPrefix("/") { return "~" + remainder }
         return path

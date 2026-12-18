@@ -121,7 +121,7 @@ struct DDCPanelView: View {
                 TextField("Input", text: $inputSource)
                     .textFieldStyle(.roundedBorder)
                     .frame(minWidth: 50, idealWidth: 70, maxWidth: 90)
-                    .help("DDC input source (VCP 0x60), 1–15")
+                    .help("DDC input source (VCP 0x60), e.g. 15 = DP1, 17 = HDMI1, 27 = USB-C")
                     .accessibilityLabel("Input source for \(display.name)")
                 Button("Apply") {
                     applyInputSource()
@@ -131,7 +131,7 @@ struct DDCPanelView: View {
                 // used to `guard ... else { return }`, so a typo produced no
                 // feedback at all.
                 .disabled(parsedInputSource == nil)
-                .help("Manual override: a raw DDC input source (VCP 0x60) between 1 and 15")
+                .help("Manual override: raw DDC input source (VCP 0x60), e.g. 15 = DP1, 17 = HDMI1, 27 = USB-C")
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, FBDTheme.spacingM)

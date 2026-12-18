@@ -146,23 +146,66 @@ public enum NetworkDeviceRegistry {
         let host = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty, host.count <= 253 else { return nil }
         guard !host.contains("://") else { return nil }
-        guard host.rangeOfCharacter(from: CharacterSet(charactersIn: "/@#?\\ \t\n")) == nil else { return nil }
+        guard host.rangeOfCharacter(from: CharacterSet(charactersIn: "/@#?\\ \t\n\r")) == nil else { return nil }
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.:-_[]")
         guard host.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
         guard !host.hasPrefix("."), !host.hasPrefix("-"), !host.hasSuffix(".") else { return nil }
-        // A bracketed literal must close: `[fe80::1` is malformed, and
-        // `[fe80::1]:3000` carries a port for the same reason a bare `host:port`
-        // does.
-        if host.hasPrefix("["), !host.hasSuffix("]") { return nil }
-        // `host:8080` is a port in the URL sense; refuse it so the caller passes
-        // the port as the parameter it actually is. A bare IPv6 literal has
-        // several colons and is not affected by this.
-        let colonCount = host.reduce(0) { $0 + ($1 == ":" ? 1 : 0) }
-        if colonCount == 1, let colon = host.lastIndex(of: ":") {
-            let suffix = host[host.index(after: colon)...]
-            if !suffix.isEmpty, suffix.allSatisfy(\.isNumber) { return nil }
+
+        // Brackets are only legal around a complete IPv6 literal (`[fe80::1]`), never mid-string.
+        let hasOpen = host.contains("[")
+        let hasClose = host.contains("]")
+        if hasOpen || hasClose {
+            guard host.hasPrefix("["), host.hasSuffix("]"), host.count > 2 else { return nil }
+            let inner = String(host.dropFirst().dropLast())
+            guard !inner.contains("["), !inner.contains("]") else { return nil }
+            var addr6 = in6_addr()
+            guard inet_pton(AF_INET6, inner, &addr6) == 1 else { return nil }
+            guard !isDisallowedIPv6(addr6) else { return nil }
+            return host
+        }
+
+        // Any bare host containing `:` must be a valid bare IPv6 literal (not `host:port` or `host:foo`).
+        if host.contains(":") {
+            var addr6 = in6_addr()
+            guard inet_pton(AF_INET6, host, &addr6) == 1 else { return nil }
+            guard !isDisallowedIPv6(addr6) else { return nil }
+            return host
+        }
+
+        // Check IPv4 literal (reject loopback 127.0.0.0/8, unspecified 0.0.0.0, and link-local metadata 169.254.169.254).
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, host, &addr4) == 1 {
+            let ip = UInt32(bigEndian: addr4.s_addr)
+            let firstOctet = (ip >> 24) & 0xFF
+            if firstOctet == 127 || ip == 0 || ip == 0xA9FE_A9FE { return nil }
+            return host
+        }
+
+        // Hostname: reject loopback names and malformed labels.
+        let lowered = host.lowercased()
+        if lowered == "localhost" || lowered.hasSuffix(".localhost") { return nil }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard !labels.isEmpty, labels.allSatisfy({ label in
+            !label.isEmpty && label.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
+        }) else {
+            return nil
         }
         return host
+    }
+
+    private static func isDisallowedIPv6(_ addr: in6_addr) -> Bool {
+        var copy = addr
+        let bytes = withUnsafeBytes(of: &copy) { Array($0) }
+        guard bytes.count == 16 else { return true }
+        let allZero = bytes.allSatisfy { $0 == 0 }
+        let isLoopback = bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1
+        // IPv4-mapped IPv6 (::ffff:127.0.0.1 / ::ffff:0.0.0.0 / ::ffff:169.254.169.254)
+        let isV4Mapped = bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xFF && bytes[11] == 0xFF
+        if isV4Mapped {
+            let ip = (UInt32(bytes[12]) << 24) | (UInt32(bytes[13]) << 16) | (UInt32(bytes[14]) << 8) | UInt32(bytes[15])
+            if (ip >> 24) == 127 || ip == 0 || ip == 0xA9FE_A9FE { return true }
+        }
+        return allZero || isLoopback
     }
 
     /// A filesystem-and-UserDefaults-safe identifier derived from the name.

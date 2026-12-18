@@ -21,13 +21,17 @@ private let log = Logger(subsystem: "dev.fisifla.fbd", category: "CursorContainm
 public final class CursorContainmentController {
     private var timer: Timer?
     private var forbidden: CGRect = .zero
-    private var fallback: CGRect = .zero
+    private var fallbacks: [CGRect] = []
 
     /// Polled at 60 Hz. The work per tick is a containment test that fails
     /// immediately for a pointer that is anywhere else — the usual case.
     private let interval: TimeInterval = 1.0 / 60.0
 
     public init() {}
+
+    deinit {
+        timer?.invalidate()
+    }
 
     /// True while a containment request is active.
     public var isActive: Bool { timer != nil }
@@ -39,16 +43,16 @@ public final class CursorContainmentController {
     /// would mean fighting the user for the only screen there is.
     public func start(keepingPointerOff displayID: CGDirectDisplayID) {
         stop()
-        let others = activeDisplays().filter { $0 != displayID }.map { CGDisplayBounds($0) }
-        guard let first = others.first else {
+        let others = activeDisplays()
+            .filter { $0 != displayID }
+            .map { CGDisplayBounds($0) }
+            .filter { $0.width >= 2 && $0.height >= 2 }
+        guard !others.isEmpty else {
             log.warning("cursor containment: no other display to move the pointer to; not starting")
             return
         }
         forbidden = CGDisplayBounds(displayID)
-        fallback = others.dropFirst().reduce(first) { $0.union($1) }
-        guard CursorContainment.repelledPosition(
-            cursor: .zero, forbidden: .init(x: -10, y: -10, width: 5, height: 5), fallback: fallback
-        ) == nil else { return }  // fallback too small to receive the pointer
+        fallbacks = others
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.repelIfNeeded() }
         }
@@ -62,7 +66,7 @@ public final class CursorContainmentController {
     private func repelIfNeeded() {
         guard let event = CGEvent(source: nil) else { return }
         guard let target = CursorContainment.repelledPosition(
-            cursor: event.location, forbidden: forbidden, fallback: fallback
+            cursor: event.location, forbidden: forbidden, fallbacks: fallbacks
         ) else { return }
         CGWarpMouseCursorPosition(target)
     }

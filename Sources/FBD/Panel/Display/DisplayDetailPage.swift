@@ -9,6 +9,8 @@ import SwiftUI
 struct DisplayDetailPage: View {
     @ObservedObject var model: PanelModel
     @ObservedObject var display: Display
+    @ObservedObject private var settings = SettingsObserver.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Bumped when `.fbdDisplayUpdated` fires for this display — the same refresh wiring the
     /// Settings card uses, so the DDC panel re-reads and the XDR slider re-syncs.
@@ -63,17 +65,21 @@ struct DisplayDetailPage: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task {
-            // Past FBDTheme.animationPanel (0.22 s).
-            try? await Task.sleep(nanoseconds: 280_000_000)
+            if !reduceMotion {
+                // Past FBDTheme.animationPanel (0.22 s).
+                try? await Task.sleep(nanoseconds: 280_000_000)
+            }
             settled = true
         }
         .fbdDisableDisplayConfirmation(isPresented: $confirmingDisable, display: display)
         .onReceive(NotificationCenter.default.publisher(for: .fbdDisplayUpdated)) { note in
             if let id = note.userInfo?["displayID"] as? CGDirectDisplayID, id == display.id {
                 refreshTick += 1
-                ddcRefreshRequest += 1
                 xdrSyncRequest += 1
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fbdDisplaysChanged)) { _ in
+            ddcRefreshRequest += 1
         }
     }
 

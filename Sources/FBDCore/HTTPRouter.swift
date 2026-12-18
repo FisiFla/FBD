@@ -232,62 +232,73 @@ public enum HTTPRouter {
         }
         switch action {
         case "contrast":
-            guard let value = object["value"] as? Double, (0...1).contains(value) else {
+            guard let value = jsonDouble(object["value"]), (0...1).contains(value) else {
                 return .error(400, "value must be a number between 0 and 1")
             }
             return .action(.contrast(value))
         case "brightness":
-            guard let value = object["value"] as? Double, (0...1).contains(value) else {
+            guard let value = jsonDouble(object["value"]), (0...1).contains(value) else {
                 return .error(400, "value must be a number between 0 and 1")
             }
             return .action(.brightness(value))
         case "volume":
-            guard let value = object["value"] as? Double, (0...1).contains(value) else {
+            guard let value = jsonDouble(object["value"]), (0...1).contains(value) else {
                 return .error(400, "value must be a number between 0 and 1")
             }
             return .action(.volume(value))
         case "mute":
-            guard let muted = object["muted"] as? Bool else {
+            guard let muted = jsonBool(object["muted"]) else {
                 return .error(400, "muted must be a boolean")
             }
             return .action(.mute(muted))
         case "input":
-            guard let source = (object["source"] as? NSNumber).flatMap({ UInt16(exactly: $0.uint32Value) }) else {
+            guard let source = jsonUInt16(object["source"]) else {
                 return .error(400, "source must be a number")
             }
             return .action(.input(source))
         case "mode":
-            guard let width = (object["width"] as? NSNumber)?.int32Value,
-                  let height = (object["height"] as? NSNumber)?.int32Value else {
+            guard let width = jsonInt32(object["width"]),
+                  let height = jsonInt32(object["height"]) else {
                 return .error(400, "width and height are required")
             }
-            let hz = (object["hz"] as? NSNumber)?.doubleValue
+            guard (1...16384).contains(width), (1...16384).contains(height) else {
+                return .error(400, "width and height must be between 1 and 16384")
+            }
+            let hz: Double?
+            if let rawHz = object["hz"] {
+                guard let parsed = jsonDouble(rawHz), parsed > 0 else {
+                    return .error(400, "hz must be a positive number")
+                }
+                hz = parsed
+            } else {
+                hz = nil
+            }
             return .action(.mode(width: width, height: height, hz: hz))
         case "xdr":
-            if let nits = (object["nits"] as? NSNumber)?.intValue, nits > 0 {
+            if let nits = jsonInt(object["nits"]), nits > 0 {
                 return .action(.xdr(nits: nits))
             }
-            if let enabled = object["enabled"] as? Bool, !enabled {
+            if let enabled = jsonBool(object["enabled"]), !enabled {
                 return .action(.xdrDisable)
             }
             return .error(400, "expected {\"nits\": n} or {\"enabled\": false}")
         case "rotate":
-            guard let degrees = (object["degrees"] as? NSNumber)?.intValue,
+            guard let degrees = jsonInt(object["degrees"]),
                   [0, 90, 180, 270].contains(degrees) else {
                 return .error(400, "degrees must be 0, 90, 180 or 270")
             }
             return .action(.rotate(degrees))
         case "filter":
-            if let off = object["off"] as? Bool, off {
+            if let off = jsonBool(object["off"]), off {
                 return .action(.filterOff)
             }
-            guard let contrast = (object["contrast"] as? NSNumber)?.doubleValue,
-                  let saturation = (object["saturation"] as? NSNumber)?.doubleValue,
-                  let gamma = (object["gamma"] as? NSNumber)?.doubleValue,
-                  let temperature = (object["temperature"] as? NSNumber)?.doubleValue else {
+            guard let contrast = jsonDouble(object["contrast"]),
+                  let saturation = jsonDouble(object["saturation"]),
+                  let gamma = jsonDouble(object["gamma"]),
+                  let temperature = jsonDouble(object["temperature"]) else {
                 return .error(400, "expected contrast/saturation/gamma/temperature")
             }
-            func optional(_ key: String) -> Double? { (object[key] as? NSNumber)?.doubleValue }
+            func optional(_ key: String) -> Double? { jsonDouble(object[key]) }
             // A LUT that cannot be parsed is refused outright. The overlay would
             // otherwise log the failure and skip the stage, leaving the caller
             // believing the colour correction had been applied — a silent
@@ -305,7 +316,7 @@ public enum HTTPRouter {
             return .action(.filter(ScreenFilterParams(
                 contrast: contrast, saturation: saturation,
                 gamma: gamma, temperature: temperature,
-                invert: (object["invert"] as? Bool) ?? false,
+                invert: jsonBool(object["invert"]) ?? false,
                 sharpness: optional("sharpness") ?? 0,
                 unsharpRadius: optional("unsharpRadius") ?? 1,
                 zoom: optional("zoom") ?? 1,
@@ -316,10 +327,10 @@ public enum HTTPRouter {
         case "disconnect":
             // `remember` keeps the display off across a replug; without it the
             // display comes back the next time it is attached.
-            let remember = (object["remember"] as? Bool) ?? false
+            let remember = jsonBool(object["remember"]) ?? false
             return .action(.connection(enabled: false, remember: remember))
         case "reconnect":
-            let remember = (object["remember"] as? Bool) ?? false
+            let remember = jsonBool(object["remember"]) ?? false
             return .action(.connection(enabled: true, remember: remember))
         case "hidpi":
             switch object["operation"] as? String {
@@ -330,15 +341,15 @@ public enum HTTPRouter {
                 return .error(400, "expected operation install, remove or status")
             }
         case "gamma-floor":
-            guard let enabled = object["enabled"] as? Bool else {
+            guard let enabled = jsonBool(object["enabled"]) else {
                 return .error(400, "enabled must be a boolean")
             }
             var threshold: Double?
-            if let raw = (object["threshold"] as? NSNumber)?.doubleValue {
-                guard (0...1).contains(raw) else {
+            if let raw = object["threshold"] {
+                guard let parsed = jsonDouble(raw), (0...1).contains(parsed) else {
                     return .error(400, "threshold must be a number between 0 and 1")
                 }
-                threshold = raw
+                threshold = parsed
             }
             return .action(.gammaFloor(enabled: enabled, threshold: threshold))
         default:
@@ -369,13 +380,13 @@ public enum HTTPRouter {
             }
             guard method == "POST" else { return .error(status: 404, message: "not found") }
             guard let body, let object = HTTPJSON.parse(body),
-                  let value = (object["value"] as? NSNumber)?.doubleValue,
+                  let value = jsonDouble(object["value"]),
                   (0...1).contains(value) else {
                 return .error(status: 400, message: "value must be a number between 0 and 1")
             }
             // An explicit device lets a caller target the built-in speakers when
             // the system default is an HDMI output with no volume control.
-            let device = (object["device"] as? NSNumber).flatMap { UInt32(exactly: $0.uint32Value) }
+            let device = jsonUInt32(object["device"])
             return .route(.systemVolume(device: device, value: value))
 
         default:
@@ -395,12 +406,20 @@ public enum HTTPRouter {
         switch components[2] {
         case "create":
             guard let name = object["name"] as? String, !name.isEmpty,
-                  let width = (object["width"] as? NSNumber).flatMap({ UInt32(exactly: $0.uint32Value) }), width > 0,
-                  let height = (object["height"] as? NSNumber).flatMap({ UInt32(exactly: $0.uint32Value) }), height > 0 else {
+                  let width = jsonUInt32(object["width"]), (1...16384).contains(width),
+                  let height = jsonUInt32(object["height"]), (1...16384).contains(height) else {
                 return .error(status: 400, message: "name, width, and height are required")
             }
-            let hz = (object["hz"] as? NSNumber)?.doubleValue ?? 60
-            let isHDR = (object["isHDR"] as? Bool) ?? false
+            let hz: Double
+            if let rawHz = object["hz"] {
+                guard let parsed = jsonDouble(rawHz), (1...480).contains(parsed) else {
+                    return .error(status: 400, message: "hz must be a number between 1 and 480")
+                }
+                hz = parsed
+            } else {
+                hz = 60
+            }
+            let isHDR = jsonBool(object["isHDR"]) ?? false
             return .route(.virtualCreate(VirtualCreateRequest(
                 name: name,
                 width: width,
@@ -628,5 +647,40 @@ public enum HTTPRouter {
     /// `CFNumber`.
     private static func isJSONBoolean(_ value: Any) -> Bool {
         CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID()
+    }
+
+    private static func jsonBool(_ raw: Any?) -> Bool? {
+        guard let raw, isJSONBoolean(raw) else { return nil }
+        return raw as? Bool
+    }
+
+    private static func jsonDouble(_ raw: Any?) -> Double? {
+        guard let raw, !isJSONBoolean(raw), let number = raw as? NSNumber else { return nil }
+        let value = number.doubleValue
+        return value.isFinite ? value : nil
+    }
+
+    private static func jsonInt(_ raw: Any?) -> Int? {
+        guard let raw, !isJSONBoolean(raw), let number = raw as? NSNumber else { return nil }
+        let d = number.doubleValue
+        guard d.isFinite, d.rounded() == d else { return nil }
+        return Int(exactly: number.int64Value)
+    }
+
+    private static func jsonInt32(_ raw: Any?) -> Int32? {
+        guard let value = jsonInt(raw) else { return nil }
+        return Int32(exactly: value)
+    }
+
+    private static func jsonUInt32(_ raw: Any?) -> UInt32? {
+        guard let raw, !isJSONBoolean(raw), let number = raw as? NSNumber else { return nil }
+        let d = number.doubleValue
+        guard d.isFinite, d >= 0, d.rounded() == d else { return nil }
+        return UInt32(exactly: number.uint64Value)
+    }
+
+    private static func jsonUInt16(_ raw: Any?) -> UInt16? {
+        guard let value = jsonUInt32(raw) else { return nil }
+        return UInt16(exactly: value)
     }
 }

@@ -51,7 +51,8 @@ enum HTTPAPIClient {
         guard let port = activePort() else { return .notRunning }
         switch request(method: "GET", path: "/api/displays", port: port, body: nil) {
         case .response(200, _): return .running
-        case .response(401, _), .response(403, _): return .unauthorized
+        case .response(401, _): return .unauthorized
+        case .response(403, _): return .unresponsive("HTTP 403 (forbidden host or origin)")
         case .response(let status, _): return .unresponsive("HTTP \(status)")
         case .refused: return .notRunning
         case .timedOut: return .unresponsive("request timed out")
@@ -122,21 +123,26 @@ enum HTTPAPIClient {
             signature: { APIToken.signature(token: token, method: method, path: path, body: $0) }
         ) else { return .notSent("the request could not be built") }
         let semaphore = DispatchSemaphore(value: 0)
+        let outcomeLock = NSLock()
         var outcome: Outcome = .timedOut
         let task = URLSession.shared.dataTask(with: urlRequest) { data, response, error in
+            let resolved: Outcome
             if let http = response as? HTTPURLResponse {
-                outcome = .response(http.statusCode, data ?? Data())
+                resolved = .response(http.statusCode, data ?? Data())
             } else if let urlError = error as? URLError {
                 switch urlError.code {
                 // Nothing was listening: the request never went out.
-                case .cannotConnectToHost, .cannotFindHost: outcome = .refused
+                case .cannotConnectToHost, .cannotFindHost: resolved = .refused
                 // The request went out; the answer did not come back.
-                case .timedOut: outcome = .timedOut
-                default: outcome = .failed(urlError.localizedDescription)
+                case .timedOut: resolved = .timedOut
+                default: resolved = .failed(urlError.localizedDescription)
                 }
             } else {
-                outcome = .failed(error?.localizedDescription ?? "no response")
+                resolved = .failed(error?.localizedDescription ?? "no response")
             }
+            outcomeLock.lock()
+            outcome = resolved
+            outcomeLock.unlock()
             semaphore.signal()
         }
         task.resume()
@@ -146,6 +152,8 @@ enum HTTPAPIClient {
             task.cancel()
             return .timedOut
         }
+        outcomeLock.lock()
+        defer { outcomeLock.unlock() }
         return outcome
     }
 }

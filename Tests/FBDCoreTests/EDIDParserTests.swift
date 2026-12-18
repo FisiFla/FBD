@@ -47,14 +47,20 @@ final class EDIDParserTests: XCTestCase {
         b[21] = 60; b[22] = 34       // max size 60 × 34 cm
         b[23] = 120                  // gamma 2.2 → (120 + 100) / 100
         b[24] = 0x0A                 // feature support (preferred timing + sRGB)
-        // Chromaticity (bytes 25–34): 2 bits per coordinate, LSB first.
+        // Chromaticity (VESA EDID 1.4 Table 3.18):
+        //   byte 25: Red x[1:0] (7..6), Red y[1:0] (5..4), Green x[1:0] (3..2), Green y[1:0] (1..0)
+        //   byte 26: Blue x[1:0] (7..6), Blue y[1:0] (5..4), White x[1:0] (3..2), White y[1:0] (1..0)
+        //   bytes 27..34: Red x, Red y, Green x, Green y, Blue x, Blue y, White x, White y MSBs
         let (red, green, blue, white) = chromaticity
-        b[25] = UInt8(red.0 >> 2);  b[26] = UInt8(red.1 >> 2)
-        b[27] = UInt8(green.0 >> 2); b[28] = UInt8(green.1 >> 2)
-        b[29] = lo(red.0) | lo(red.1) << 2 | lo(green.0) << 4 | lo(green.1) << 6
-        b[30] = UInt8(blue.0 >> 2); b[31] = UInt8(blue.1 >> 2)
-        b[32] = UInt8(white.0 >> 2)
-        b[33] = lo(blue.0) | lo(blue.1) << 2 | lo(white.0) << 4 | lo(white.1) << 6
+        b[25] = (lo(red.0) << 6) | (lo(red.1) << 4) | (lo(green.0) << 2) | lo(green.1)
+        b[26] = (lo(blue.0) << 6) | (lo(blue.1) << 4) | (lo(white.0) << 2) | lo(white.1)
+        b[27] = UInt8(red.0 >> 2)
+        b[28] = UInt8(red.1 >> 2)
+        b[29] = UInt8(green.0 >> 2)
+        b[30] = UInt8(green.1 >> 2)
+        b[31] = UInt8(blue.0 >> 2)
+        b[32] = UInt8(blue.1 >> 2)
+        b[33] = UInt8(white.0 >> 2)
         b[34] = UInt8(white.1 >> 2)
         // Preferred timing DTD at offset 54: 148.5 MHz pixel clock = 14850 (0x3A02) LE,
         // blanking 280 (h) / 45 (v), the rest of the geometry from `timing`.
@@ -167,5 +173,13 @@ final class EDIDParserTests: XCTestCase {
         XCTAssertEqual(parsed.bluePrimary.y, Double(blue.1) / 1024.0, accuracy: 1e-9)
         XCTAssertEqual(parsed.whitePoint.x, Double(white.0) / 1024.0, accuracy: 1e-9)
         XCTAssertEqual(parsed.whitePoint.y, Double(white.1) / 1024.0, accuracy: 1e-9)
+    }
+
+    func testMonitorNameTruncatesAtLineFeedTerminator() throws {
+        var bytes = [UInt8](makeEDID(monitorName: "", fixChecksum: false))
+        let rawName: [UInt8] = Array("LG HDR".utf8) + [0x0A, 0x20, 0x41, 0x42]
+        for (i, byte) in rawName.enumerated() { bytes[77 + i] = byte }
+        let parsed = try XCTUnwrap(EDIDParser.parse(Data(bytes)))
+        XCTAssertEqual(parsed.monitorName, "LG HDR")
     }
 }

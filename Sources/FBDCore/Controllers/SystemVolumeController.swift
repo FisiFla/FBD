@@ -63,6 +63,7 @@ public final class SystemVolumeController {
     private let hal: CoreAudioHAL
     private let queue: DispatchQueue
     private var device: AudioDeviceID?
+    private var generation: UInt64 = 0
 
     public init(
         hal: CoreAudioHAL = CoreAudioHal(),
@@ -78,6 +79,7 @@ public final class SystemVolumeController {
     /// Point the controller at a specific device, or nil to follow the system
     /// default. Reads back immediately so callers see the new target's state.
     public func select(_ deviceID: AudioDeviceID?) {
+        generation &+= 1
         selectedDevice = deviceID
         device = deviceID
         // Clear what was published: it describes the OLD target, and a caller
@@ -93,6 +95,8 @@ public final class SystemVolumeController {
 
     /// Read the current state and device list, off the UI path.
     public func refresh() {
+        generation &+= 1
+        let gen = generation
         let hal = self.hal
         let selected = self.selectedDevice
         queue.async { [weak self] in
@@ -108,7 +112,7 @@ public final class SystemVolumeController {
             let value = device.flatMap { hal.volume(of: $0) }
             let muted = device.flatMap { hal.isMuted($0) } ?? false
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.generation == gen else { return }
                 self.devices = devices
                 self.device = device
                 self.deviceName = name
@@ -131,6 +135,8 @@ public final class SystemVolumeController {
     /// movement, no claimed change.
     public func set(_ value: Double) {
         let clamped = Self.clamped(value)
+        generation &+= 1
+        let gen = generation
         if targetHasVolumeControl {
             volume = clamped
             if clamped > 0, isMuted { isMuted = false }
@@ -141,14 +147,14 @@ public final class SystemVolumeController {
         let known = self.device
         let selected = self.selectedDevice
         queue.async { [weak self] in
-            guard let device = selected ?? known ?? hal.defaultOutputDevice() else { return }
+            guard let device = selected ?? hal.defaultOutputDevice() ?? known else { return }
 
             // A device with no scalar volume cannot accept this. Report that
             // rather than claiming a change that the HAL will drop.
             guard hal.volume(of: device) != nil else {
                 let name = hal.name(of: device)
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.generation == gen else { return }
                     self.device = device
                     self.deviceName = name
                     self.volume = nil
@@ -158,7 +164,7 @@ public final class SystemVolumeController {
                 return
             }
 
-            if hal.isMuted(device) == true {
+            if clamped > 0, hal.isMuted(device) == true {
                 _ = hal.setMuted(false, on: device)
             }
             _ = hal.setVolume(clamped, on: device)
@@ -169,7 +175,7 @@ public final class SystemVolumeController {
             let muted = hal.isMuted(device) ?? false
             let name = hal.name(of: device)
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.generation == gen else { return }
                 self.device = device
                 self.deviceName = name
                 self.targetHasVolumeControl = actual != nil
@@ -191,6 +197,7 @@ public final class SystemVolumeController {
 
     public func setMuted(_ muted: Bool) {
         guard targetHasVolumeControl else { return }
+        generation &+= 1
         isMuted = muted
         onChange?()
 
@@ -198,7 +205,7 @@ public final class SystemVolumeController {
         let known = self.device
         let selected = self.selectedDevice
         queue.async {
-            guard let device = selected ?? known ?? hal.defaultOutputDevice() else { return }
+            guard let device = selected ?? hal.defaultOutputDevice() ?? known else { return }
             _ = hal.setMuted(muted, on: device)
         }
     }
@@ -206,6 +213,7 @@ public final class SystemVolumeController {
     /// Clamp to the useful range. Pure, so the boundary behaviour is testable
     /// without a device.
     public static func clamped(_ value: Double) -> Double {
-        min(max(value, 0), 1)
+        guard value.isFinite else { return 0 }
+        return min(max(value, 0), 1)
     }
 }

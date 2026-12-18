@@ -66,46 +66,42 @@ public enum IODPAPI {
     public static var isAvailable: Bool { FBDIodpAvailable() }
 
     /// Read `request` from a display's sink.
-    ///
-    /// The device is deliberately not released: `IODPDeviceCreateWithService` follows the Create rule
-    /// in its name, but nothing in the ledger confirms which ownership convention it uses, and
-    /// guessing wrong with `Unmanaged.release` is a crash rather than a leak. One small object per
-    /// read, released when the process ends, is the cheaper mistake — and reads are rare here.
     public static func read(_ request: DPCDRequest, for display: Display) -> Result<[UInt8], DPCDReadFailure> {
         guard isAvailable else { return .failure(.unavailable) }
 
-        // Which IOService a DP device is created from differs by display. An external display has a
-        // `DCPAVServiceProxy` / `IOAVService` child; the built-in panel here does not, and the entry
-        // point accepts the display's own node too. Try both: a service it does not accept yields
-        // NULL rather than anything dangerous.
-        let candidates = [
-            IOAVServiceAPI.findDPService(
-                displayID: display.id,
-                vendor: display.vendorNumber,
-                model: display.modelNumber,
-                serial: display.serialNumber
-            ),
-            IOAVServiceAPI.findDisplayService(
-                displayID: display.id,
-                vendor: display.vendorNumber,
-                model: display.modelNumber,
-                serial: display.serialNumber
-            ),
-        ].compactMap { $0 }
-        guard !candidates.isEmpty else { return .failure(.noService) }
-
+        // Try the DP proxy first; only walk for the display's own service if the first
+        // lookup produced no device (avoids two full IORegistry walks on the happy path).
+        var sawService = false
         var device: UnsafeMutableRawPointer?
-        for service in candidates {
-            if let created = FBDIodpDeviceWithService(UInt32(service)) {
-                device = created
-                break
-            }
+
+        if let dpService = IOAVServiceAPI.findDPService(
+            displayID: display.id,
+            vendor: display.vendorNumber,
+            model: display.modelNumber,
+            serial: display.serialNumber
+        ) {
+            sawService = true
+            device = FBDIodpDeviceWithService(UInt32(dpService))
+            IOKitSupport.release(dpService)
         }
-        candidates.forEach { IOKitSupport.release($0) }
+
+        if device == nil, let displayService = IOAVServiceAPI.findDisplayService(
+            displayID: display.id,
+            vendor: display.vendorNumber,
+            model: display.modelNumber,
+            serial: display.serialNumber
+        ) {
+            sawService = true
+            device = FBDIodpDeviceWithService(UInt32(displayService))
+            IOKitSupport.release(displayService)
+        }
+
+        guard sawService else { return .failure(.noService) }
         guard let device else {
             log.debug("IODPDeviceCreateWithService declined every service for display \(display.id)")
             return .failure(.noDevice)
         }
+        defer { FBDIodpDeviceRelease(device) }
 
         var buffer = [UInt8](repeating: 0, count: request.length)
         let status = buffer.withUnsafeMutableBytes { raw -> Int32 in

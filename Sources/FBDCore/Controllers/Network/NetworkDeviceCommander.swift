@@ -26,18 +26,23 @@ public final class NetworkDeviceCommander: NetworkDeviceCommanding {
         switch device.brand {
         case .lg:
             let tv = LGWebOSController()
-            let savedKey = Settings.tvLGClientKey.isEmpty ? nil : Settings.tvLGClientKey
+            let existingKey = Settings.tvLGClientKey(forHost: device.host)
+            let savedKey = existingKey.isEmpty ? nil : existingKey
             tv.connect(host: device.host, clientKey: savedKey) { ok, info in
                 guard ok else {
+                    tv.disconnect()
                     completion?(false)
                     return
                 }
-                // LG hands back a client key on first pairing; persisting it is what
-                // stops the TV prompting on every later connection.
-                if Settings.tvLGClientKey.isEmpty, let info, !info.isEmpty {
-                    Settings.tvLGClientKey = info
+                // LG hands back a client key on first pairing; persisting it per host
+                // stops the TV prompting on every later connection without leaking it to other hosts.
+                if existingKey.isEmpty, let info, !info.isEmpty {
+                    Settings.setTVLGClientKey(info, forHost: device.host)
                 }
-                tv.setVolume(clamped) { completion?($0) }
+                tv.setVolume(clamped) { succeeded in
+                    tv.disconnect()
+                    completion?(succeeded)
+                }
             }
 
         case .samsung:
@@ -46,15 +51,20 @@ public final class NetworkDeviceCommander: NetworkDeviceCommanding {
             // 60 s for it, so this is slower than the other brands by design.
             tv.connect(host: device.host) { ok, _ in
                 guard ok else {
+                    tv.disconnect()
                     completion?(false)
                     return
                 }
-                tv.setVolume(clamped) { completion?($0) }
+                tv.setVolume(clamped) { succeeded in
+                    tv.disconnect()
+                    completion?(succeeded)
+                }
             }
 
         case .yamaha:
             let avr = YamahaAVRController()
             avr.host = device.host
+            avr.zone = device.zone
             avr.setVolume(clamped) { completion?($0) }
 
         case .philips:

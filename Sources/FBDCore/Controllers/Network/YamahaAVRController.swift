@@ -26,6 +26,8 @@ public final class YamahaAVRController {
 
     /// AVR host (IP or hostname). Required before any command.
     public var host = ""
+    /// Optional zone selector ("main", "2", "Zone_2", …). Defaults to `Main_Zone`.
+    public var zone: String?
 
     public init() {
         let config = URLSessionConfiguration.ephemeral
@@ -37,25 +39,43 @@ public final class YamahaAVRController {
         session = URLSession(configuration: config, delegate: nil, delegateQueue: operationQueue)
     }
 
-    /// Set main-zone volume. `volume` is the raw YXC scale, 0…161 (Exp=1,
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
+    private func zoneTag() -> String {
+        guard let raw = zone?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return "Main_Zone"
+        }
+        let lower = raw.lowercased()
+        if lower == "main" || lower == "main_zone" { return "Main_Zone" }
+        if let n = Int(lower), (2...4).contains(n) { return "Zone_\(n)" }
+        let safe = raw.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "_" }
+        return safe ? raw : "Main_Zone"
+    }
+
+    /// Set zone volume. `volume` is the raw YXC scale, 0…161 (Exp=1,
     /// 0.5 dB steps); values outside the range are clamped.
     public func setVolume(_ volume: Int, completion: ((Bool) -> Void)? = nil) {
         let value = min(max(volume, 0), 161)
-        let xml = "<YAMAHA_AV cmd=\"PUT\"><Main_Zone><Volume><Val>\(value)</Val>"
-            + "<Exp>1</Exp><Unit>1</Unit></Volume></Main_Zone></YAMAHA_AV>"
+        let tag = zoneTag()
+        let xml = "<YAMAHA_AV cmd=\"PUT\"><\(tag)><Volume><Val>\(value)</Val>"
+            + "<Exp>1</Exp><Unit>1</Unit></Volume></\(tag)></YAMAHA_AV>"
         put(xml: xml, completion: completion)
     }
 
     public func powerOn(completion: ((Bool) -> Void)? = nil) {
-        let xml = "<YAMAHA_AV cmd=\"PUT\"><Main_Zone><Power_Control><Power>On</Power>"
-            + "</Power_Control></Main_Zone></YAMAHA_AV>"
+        let tag = zoneTag()
+        let xml = "<YAMAHA_AV cmd=\"PUT\"><\(tag)><Power_Control><Power>On</Power>"
+            + "</Power_Control></\(tag)></YAMAHA_AV>"
         put(xml: xml, completion: completion)
     }
 
-    /// Switch the main-zone input (e.g. "HDMI1", "AV1", "TUNER", "NET RADIO").
+    /// Switch the zone input (e.g. "HDMI1", "AV1", "TUNER", "NET RADIO").
     public func setInput(_ input: String, completion: ((Bool) -> Void)? = nil) {
-        let xml = "<YAMAHA_AV cmd=\"PUT\"><Main_Zone><Input><Input_Sel>\(xmlEscape(input))</Input_Sel>"
-            + "</Input></Main_Zone></YAMAHA_AV>"
+        let tag = zoneTag()
+        let xml = "<YAMAHA_AV cmd=\"PUT\"><\(tag)><Input><Input_Sel>\(xmlEscape(input))</Input_Sel>"
+            + "</Input></\(tag)></YAMAHA_AV>"
         put(xml: xml, completion: completion)
     }
 
@@ -68,7 +88,7 @@ public final class YamahaAVRController {
                 return
             }
             guard !self.host.isEmpty,
-                  let url = URL(string: "http://\(NetworkHost.bracketed(self.host))/YamahaRemoteControl/ctrl") else {
+                  let url = NetworkHost.buildURL(scheme: "http", host: self.host, path: "/YamahaRemoteControl/ctrl") else {
                 completion?(false)
                 return
             }
@@ -110,7 +130,11 @@ public final class YamahaAVRController {
     }
 
     private func xmlEscape(_ string: String) -> String {
-        string
+        // Strip XML 1.0 illegal control characters (< 0x20 except HT/LF/CR) first.
+        let filtered = String(string.unicodeScalars.filter { scalar in
+            scalar.value >= 0x20 || scalar.value == 0x09 || scalar.value == 0x0A || scalar.value == 0x0D
+        })
+        return filtered
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")

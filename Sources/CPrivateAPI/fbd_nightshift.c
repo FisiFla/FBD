@@ -23,27 +23,36 @@
  pass floats/structs on the stack while the ObjC ABI expects registers.
  */
 
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <objc/message.h>
+#include <objc/objc.h>
 #include <objc/runtime.h>
 #include <stdbool.h>
+
+#include "fbd_private_api.h"
 
 typedef void *fbd_id;
 
 static SEL fbd_sel(const char *s) { return sel_registerName(s); }
 
-/* Load CoreBrightness so NSClassFromString can resolve its classes.
-   Idempotent; returns true when the framework is (now) loaded. */
+/* Load CoreBrightness once so NSClassFromString can resolve its classes. */
 bool FBDLoadCoreBrightness(void) {
-    void *handle = dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness",
-                          RTLD_NOW | RTLD_GLOBAL);
-    return handle != NULL;
+    static dispatch_once_t once;
+    static bool loaded = false;
+    dispatch_once(&once, ^{
+        void *handle = dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness",
+                              RTLD_LAZY | RTLD_LOCAL);
+        loaded = handle != NULL;
+    });
+    return loaded;
 }
 
 #pragma mark - CBBlueLightClient (Night Shift)
 
 /* alloc/init. Returns a +1 object (Swift takes ownership via takeRetainedValue). */
 fbd_id FBDNightShiftCreate(fbd_id cls) {
+    if (!cls) { return NULL; }
     fbd_id inst = ((fbd_id (*)(fbd_id, SEL))objc_msgSend)(cls, fbd_sel("alloc"));
     if (!inst) {
         return NULL;
@@ -52,23 +61,27 @@ fbd_id FBDNightShiftCreate(fbd_id cls) {
 }
 
 bool FBDNightShiftSupportsBlueLightReduction(fbd_id cls) {
-    typedef bool (*Fn)(fbd_id, SEL);
-    return ((Fn)objc_msgSend)(cls, fbd_sel("supportsBlueLightReduction"));
+    if (!cls) { return false; }
+    typedef BOOL (*Fn)(fbd_id, SEL);
+    return ((Fn)objc_msgSend)(cls, fbd_sel("supportsBlueLightReduction")) != NO;
 }
 
 bool FBDNightShiftGetStrength(fbd_id client, float *strength) {
-    typedef bool (*Fn)(fbd_id, SEL, float *);
-    return ((Fn)objc_msgSend)(client, fbd_sel("getStrength:"), strength);
+    if (!client || !strength) { return false; }
+    typedef BOOL (*Fn)(fbd_id, SEL, float *);
+    return ((Fn)objc_msgSend)(client, fbd_sel("getStrength:"), strength) != NO;
 }
 
 bool FBDNightShiftSetStrength(fbd_id client, float strength, bool commit) {
-    typedef bool (*Fn)(fbd_id, SEL, float, bool);
-    return ((Fn)objc_msgSend)(client, fbd_sel("setStrength:commit:"), strength, commit);
+    if (!client) { return false; }
+    typedef BOOL (*Fn)(fbd_id, SEL, float, BOOL);
+    return ((Fn)objc_msgSend)(client, fbd_sel("setStrength:commit:"), strength, commit ? YES : NO) != NO;
 }
 
 #pragma mark - CBTrueToneClient (True Tone)
 
 fbd_id FBDTrueToneCreate(fbd_id cls) {
+    if (!cls) { return NULL; }
     fbd_id inst = ((fbd_id (*)(fbd_id, SEL))objc_msgSend)(cls, fbd_sel("alloc"));
     if (!inst) {
         return NULL;
@@ -77,16 +90,19 @@ fbd_id FBDTrueToneCreate(fbd_id cls) {
 }
 
 bool FBDTrueToneIsAvailable(fbd_id client) {
-    typedef bool (*Fn)(fbd_id, SEL);
-    return ((Fn)objc_msgSend)(client, fbd_sel("available"));
+    if (!client) { return false; }
+    typedef BOOL (*Fn)(fbd_id, SEL);
+    return ((Fn)objc_msgSend)(client, fbd_sel("available")) != NO;
 }
 
 bool FBDTrueToneIsEnabled(fbd_id client) {
-    typedef bool (*Fn)(fbd_id, SEL);
-    return ((Fn)objc_msgSend)(client, fbd_sel("enabled"));
+    if (!client) { return false; }
+    typedef BOOL (*Fn)(fbd_id, SEL);
+    return ((Fn)objc_msgSend)(client, fbd_sel("enabled")) != NO;
 }
 
 bool FBDTrueToneSetEnabled(fbd_id client, bool enabled) {
-    typedef bool (*Fn)(fbd_id, SEL, bool);
-    return ((Fn)objc_msgSend)(client, fbd_sel("setEnabled:"), enabled);
+    if (!client) { return false; }
+    typedef BOOL (*Fn)(fbd_id, SEL, BOOL);
+    return ((Fn)objc_msgSend)(client, fbd_sel("setEnabled:"), enabled ? YES : NO) != NO;
 }

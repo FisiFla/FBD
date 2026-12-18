@@ -33,4 +33,41 @@ final class APITokenTests: XCTestCase {
         XCTAssertFalse(APIToken.revealInstructions.contains(token))
         XCTAssertTrue(APIToken.revealInstructions.contains("--reveal"))
     }
+
+    func testSignatureFutureSkewIsTightlyBounded() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let smallFuture = now.addingTimeInterval(1)
+        let smallFutureSig = APIToken.signature(
+            token: "s3cret",
+            method: "GET",
+            path: "/api/displays",
+            body: nil,
+            now: smallFuture
+        )
+        XCTAssertTrue(APIToken.signatureMatches(
+            smallFutureSig,
+            "s3cret",
+            method: "GET",
+            path: "/api/displays",
+            body: nil,
+            now: now
+        ))
+
+        let farFuture = now.addingTimeInterval(10)
+        let farFutureSig = APIToken.signature(
+            token: "s3cret",
+            method: "GET",
+            path: "/api/displays",
+            body: nil,
+            now: farFuture
+        )
+        XCTAssertFalse(APIToken.signatureMatches(
+            farFutureSig,
+            "s3cret",
+            method: "GET",
+            path: "/api/displays",
+            body: nil,
+            now: now
+        ))
+    }
 }

@@ -171,10 +171,11 @@ public final class CombinedBrightness {
     ///
     /// Nil still means "no control path", exactly as before.
     public func get(for display: Display) -> Double? {
-        let dim = min(max(display.softwareDim, 0), 1)
-        if isCombinedCapable(for: display), isUpscaledOnScreen(for: display),
+        let dim = min(max(display.softwareDim.isFinite ? display.softwareDim : 1, 0), 1)
+        let combined = isCombinedCapable(for: display)
+        let top = maxNits(for: display)
+        if combined, isUpscaledOnScreen(for: display),
            let target = display.xdrUpscaleTargetNits ?? xdr.upscaleTarget(for: display) {
-            let top = maxNits(for: display)
             guard top > 0 else { return nil }
             return min(max(Double(target) / Double(top), 0), 1) * dim
         }
@@ -189,7 +190,18 @@ public final class CombinedBrightness {
             softwareFactor: display.floorBlendFactor,
             hdrActive: display.isHDRModeEnabled
         )
-        return min(max(logical * dim, 0), 1)
+        let hardwareEffective = min(max(logical * dim, 0), 1)
+        // On a combined-capable display, `set(_:on:)` maps 0…1 onto 0…top nits
+        // where 0…(hardwareMax/top) is the hardware range. Express the hardware
+        // read-back on the same combined 0…1 scale so `get()` and `set()` are
+        // continuous across the hardware ceiling (no ~3× jump on read-modify-write).
+        if combined, top > 0 {
+            let hardwareMax = hardwareMaxNits(for: display)
+            if hardwareMax > 0, top > hardwareMax {
+                return min(max(hardwareEffective * Double(hardwareMax) / Double(top), 0), 1)
+            }
+        }
+        return hardwareEffective
     }
 
     /// Set brightness 0…1. Below the hardware ceiling the write goes to
@@ -199,8 +211,28 @@ public final class CombinedBrightness {
     /// every branch.
     @discardableResult
     public func set(_ value: Double, on display: Display) -> Bool {
+        guard value.isFinite else { return false }
         let clamped = min(max(value, 0), 1)
         guard isCombinedCapable(for: display) else {
+            if display.isXDRUpscaled || boostedDisplays[display.id] != nil {
+                if display.isXDRUpscaled {
+                    _ = xdr.disableUpscaling(for: display)
+                }
+                withOverlay { $0.setSoftwareBoost(1, displayID: display.id) }
+                boostedDisplays.removeValue(forKey: display.id)
+                display.updateSoftwareBoost(false, targetNits: nil)
+            }
+            if floorBlendEngages(clamped, on: display) {
+                applySoftwareDim(1, on: display)
+                return setHardwareBrightness(clamped, on: display)
+            }
+            if let route = dimRoute(value: clamped, hardwareScaleValue: clamped, on: display) {
+                applySoftwareDim(route.dim, on: display)
+                releaseFloorBlend(on: display)
+                guard let hardware = route.hardware else { return true }
+                return writeHardwareBrightness(hardware, on: display)
+            }
+            applySoftwareDim(1, on: display)
             return setHardwareBrightness(clamped, on: display)
         }
 
@@ -239,7 +271,7 @@ public final class CombinedBrightness {
                 return setHardwareBrightness(fraction, on: display)
             }
 
-            if let route = dimRoute(value: clamped, on: display) {
+            if let route = dimRoute(value: clamped, hardwareScaleValue: fraction, on: display) {
                 applySoftwareDim(route.dim, on: display)
                 // The software dim already carries the bottom of the range, so the
                 // below-floor blend steps aside: two dimming sources would fight.
@@ -281,7 +313,8 @@ public final class CombinedBrightness {
             applySoftwareDim(1, on: display)
             releaseFloorBlend(on: display)
             let boost = boostFactor(from: factor, value: clamped, ceiling: Double(hardwareMax))
-            return applySoftwareBoost(boost, targetNits: Int((Double(top) * clamped).rounded()), on: display)
+            let targetNits = Int((Double(hardwareMax) * boost).rounded())
+            return applySoftwareBoost(boost, targetNits: targetNits, on: display)
         case .fail:
             return false
         }
@@ -310,6 +343,8 @@ public final class CombinedBrightness {
             preferences: effectivePreferences
         ) {
         case .nativeUpscale(let target):
+            applySoftwareDim(1, on: display)
+            releaseFloorBlend(on: display)
             if xdr.setUpscaleTarget(target, for: display) {
                 return true
             }
@@ -321,14 +356,10 @@ public final class CombinedBrightness {
             guard Settings.softwareUpscalingEnabled, hardwareMax > 0, target > hardwareMax else {
                 return false
             }
-            let ok = withOverlay { $0.setSoftwareBoost(Double(target) / Double(hardwareMax), displayID: display.id) }
-            if ok {
-                display.updateSoftwareBoost(true, targetNits: target)
-                rememberBoosted(display)
-            }
-            return ok
+            return applySoftwareBoost(Double(target) / Double(hardwareMax), targetNits: target, on: display)
         case .softwareBoost(let factor):
             // Requires Screen Recording permission (logged by the overlay).
+            applySoftwareDim(1, on: display)
             releaseFloorBlend(on: display)
             return applySoftwareBoost(factor, targetNits: nits, on: display)
         case .hardware, .fail:
@@ -486,6 +517,7 @@ public final class CombinedBrightness {
     /// the default route byte-for-byte what it was.
     private func dimRoute(
         value: Double,
+        hardwareScaleValue: Double,
         on display: Display
     ) -> (hardware: Double?, dim: Double)? {
         guard overlayPersists(on: display) else { return nil }
@@ -506,7 +538,7 @@ public final class CombinedBrightness {
         guard !profile.preferHardwareControl else { return nil }
         let current = hardwareBrightness(for: display) ?? 1
         guard current > 0 else { return nil }
-        let dim = min(max(value / current, 0), 1)
+        let dim = min(max(hardwareScaleValue / current, 0), 1)
         // Asked for more than the backlight gives: only the hardware can deliver that.
         guard dim < 1 else { return nil }
         return (hardware: nil, dim: dim)
@@ -638,14 +670,21 @@ public final class CombinedBrightness {
         if !carried {
             _ = withOverlay { $0.setBrightnessBlendFactor(1, displayID: display.id) }
         }
-        // The logical position the factor carries — the position the user
-        // asked for. The hardware read plays no part in it while the blend is
-        // in force (that is the whole point of the reconstruction).
-        let position = floorBlend(for: display).reconstructSlider(
+        // The logical position the factor carries — expressed on the display's
+        // slider scale (combined scale when combined-capable, hardware scale otherwise).
+        let hardwarePosition = floorBlend(for: display).reconstructSlider(
             hardwareReadBack: nil,
             softwareFactor: clamped,
             hdrActive: display.isHDRModeEnabled
         )
+        var position = hardwarePosition
+        if isCombinedCapable(for: display) {
+            let top = maxNits(for: display)
+            let hardwareMax = hardwareMaxNits(for: display)
+            if top > hardwareMax, hardwareMax > 0 {
+                position = min(max(hardwarePosition * Double(hardwareMax) / Double(top), 0), 1)
+            }
+        }
         display.updateFloorBlendFactor(carried ? clamped : 1, position: position)
         return carried
     }

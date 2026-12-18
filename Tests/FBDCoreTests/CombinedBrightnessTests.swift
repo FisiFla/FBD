@@ -234,7 +234,8 @@ final class CombinedBrightnessTests: XCTestCase {
         XCTAssertEqual(apple.lastWrite, 0.64, accuracy: 0.001)
         XCTAssertFalse(display.isXDRUpscaled, "below the ceiling, upscale state is off")
         XCTAssertNil(display.xdrUpscaleTargetNits)
-        XCTAssertEqual(module.get(for: display) ?? -1, 0.64, accuracy: 0.001)
+        // Read-back stays on the continuous combined scale: 0.64 × 500 / 1600 = 0.2.
+        XCTAssertEqual(module.get(for: display) ?? -1, 0.2, accuracy: 0.001)
     }
 
     func testNonCombinedModeWritesHardwareOnly() {
@@ -489,16 +490,16 @@ final class CombinedBrightnessTests: XCTestCase {
         apple.read = 0.8
         display.updateSoftwareDim(0.5)
 
-        XCTAssertEqual(module.get(for: display) ?? -1, 0.4, accuracy: 1e-9)
+        // Effective hardware = 0.8 × 0.5 = 0.4; on the 500/1600 combined scale = 0.125.
+        XCTAssertEqual(module.get(for: display) ?? -1, 0.4 * 500.0 / 1600.0, accuracy: 1e-9)
     }
 
-    /// With nothing dimming the read is the hardware value, exactly as it always was — wiring
-    /// this must not move the ordinary case.
+    /// With nothing dimming the read is the hardware value expressed on the combined scale.
     func testGetIsTheHardwareValueWhenNothingDims() {
         apple.read = 0.8
         XCTAssertEqual(display.softwareDim, 1, "a display starts undimmed")
 
-        XCTAssertEqual(module.get(for: display) ?? -1, 0.8, accuracy: 1e-9)
+        XCTAssertEqual(module.get(for: display) ?? -1, 0.8 * 500.0 / 1600.0, accuracy: 1e-9)
     }
 
     /// `get` still means "no control path" by returning nil, which the dim must not turn into a
@@ -547,12 +548,13 @@ final class CombinedBrightnessTests: XCTestCase {
             preferences: BrightnessPreferences(preferHardwareControl: false)
         )
 
-        XCTAssertTrue(module.set(0.25, on: display))
+        // 0.125 × 1600 = 200 nits = 0.4 hardware, which is 0.5 of the 0.8 backlight.
+        XCTAssertTrue(module.set(0.125, on: display))
 
-        XCTAssertEqual(overlay.dimCalls.last?.factor ?? -1, 0.3125, accuracy: 1e-9, "0.25 of a 0.8 backlight")
+        XCTAssertEqual(overlay.dimCalls.last?.factor ?? -1, 0.5, accuracy: 1e-9, "0.4 of a 0.8 backlight")
         XCTAssertEqual(apple.writeCalls, 0, "the hardware is exactly what prefer-software avoids writing")
-        XCTAssertEqual(display.softwareDim, 0.3125, accuracy: 1e-9)
-        XCTAssertEqual(module.get(for: display) ?? -1, 0.25, accuracy: 1e-9, "the read round-trips the request")
+        XCTAssertEqual(display.softwareDim, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(module.get(for: display) ?? -1, 0.125, accuracy: 1e-9, "the read round-trips the request")
     }
 
     /// A dim can only lower what the screen shows, so a request *above* the backlight still needs
@@ -603,8 +605,8 @@ final class CombinedBrightnessTests: XCTestCase {
         XCTAssertEqual(apple.lastWrite, 0.6, accuracy: 1e-9, "the hardware ramps with the curve")
         XCTAssertEqual(overlay.dimCalls.last?.factor ?? -1, 0.5, accuracy: 1e-9, "and the dim supplies the rest")
         XCTAssertEqual(display.softwareDim, 0.5, accuracy: 1e-9)
-        // The read is what the screen shows — the model's own mapping, not the slider position.
-        XCTAssertEqual(module.get(for: display) ?? -1, 0.3, accuracy: 1e-9)
+        // The read is what the screen shows on the combined scale: 0.6 × 0.5 × 500 / 1600.
+        XCTAssertEqual(module.get(for: display) ?? -1, 0.3 * 500.0 / 1600.0, accuracy: 1e-9)
     }
 
     /// Once the slider is above the ceiling the curve keeps dimming off, and a boost with a dim
@@ -637,7 +639,7 @@ final class CombinedBrightnessTests: XCTestCase {
 
         XCTAssertEqual(apple.lastWrite, 0.8, accuracy: 1e-9, "the planner's fraction, unchanged")
         XCTAssertEqual(display.softwareDim, 1, accuracy: 1e-9)
-        XCTAssertEqual(module.get(for: display) ?? -1, 0.8, accuracy: 1e-9)
+        XCTAssertEqual(module.get(for: display) ?? -1, 0.25, accuracy: 1e-9)
     }
 
     // MARK: - Slider path falls back when the native write fails
@@ -935,10 +937,23 @@ final class CombinedBrightnessTests: XCTestCase {
         XCTAssertEqual(module.get(for: display) ?? -1, 800.0 / 1600.0, accuracy: 1e-9)
 
         // The session is gone but the claim is still there (no refresh has
-        // run yet): the read-back must be the hardware brightness.
+        // run yet): the read-back must be the hardware brightness on the combined scale.
         overlay.activeSessions = []
-        XCTAssertEqual(module.get(for: display) ?? -1, 0.4, accuracy: 1e-9,
+        XCTAssertEqual(module.get(for: display) ?? -1, 0.4 * 500.0 / 1600.0, accuracy: 1e-9,
                        "a stale claim must not decide the read-back")
+    }
+
+    func testCombinedScaleIsContinuousAcrossHardwareCeilingAndRejectsNaN() {
+        // Continuity across the 500/1600 = 0.3125 hardware ceiling boundary.
+        XCTAssertTrue(module.set(0.30, on: display))
+        XCTAssertEqual(module.get(for: display) ?? -1, 0.30, accuracy: 0.002)
+        XCTAssertTrue(module.set(0.3125, on: display))
+        XCTAssertEqual(module.get(for: display) ?? -1, 0.3125, accuracy: 0.002)
+        XCTAssertTrue(module.set(0.35, on: display))
+        XCTAssertEqual(module.get(for: display) ?? -1, 0.35, accuracy: 0.002)
+        // Non-finite inputs fail closed without trapping.
+        XCTAssertFalse(module.set(.nan, on: display))
+        XCTAssertFalse(module.set(.infinity, on: display))
     }
 
     /// A live session is never cleared: the claim stays as long as the

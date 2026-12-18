@@ -20,9 +20,8 @@ public struct VirtualScreenInstance: Identifiable, Equatable {
 /// Owns virtual screens: create/connect via the SLVirtualDisplay API
 /// (macOS 26+, SkyLight — live-verified: create → applySettings → appears in
 /// CGGetActiveDisplayList → destroy → removed), with a legacy fallback to the
-/// CGVirtualDisplay API (macOS 13–15, VirtualDisplay.framework, dlopen-based,
-/// not live-testable on this macOS 27 machine), persists configurations, and
-/// reconnects after wake/lock transitions.
+/// CGVirtualDisplay ObjC classes in CoreGraphics.framework (macOS 13–15),
+/// persists configurations, and reconnects after wake/lock transitions.
 ///
 /// Plain class; call on the main thread from DisplayController/UI. Wake/lock
 /// notification callbacks hop to the main queue internally.
@@ -53,10 +52,17 @@ public final class VirtualScreenController {
     private var cgHandles: [String: CGVirtualDisplayAPI.Handle] = [:]
 
     private var hasRegistered = false
-    private var observers: [NSObjectProtocol] = []
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var creatingIDs: Set<String> = []
 
     public init() {
         configs = Settings.loadVirtualScreens()
+    }
+
+    deinit {
+        for (center, observer) in observers {
+            center.removeObserver(observer)
+        }
     }
 
     // MARK: - Create / destroy
@@ -139,6 +145,11 @@ public final class VirtualScreenController {
     /// before. HDR is not supported on this path (CGVirtualDisplaySettings has
     /// no EOTF knob) — the display is created SDR.
     private func createWithCG(_ config: VirtualScreenConfig) -> Bool {
+        guard creatingIDs.insert(config.id).inserted else {
+            log.debug("create(\(config.name)) skipped: creation already in flight")
+            return false
+        }
+        defer { creatingIDs.remove(config.id) }
         let before = Set(Self.activeDisplayIDs())
         guard let handle = CGVirtualDisplayAPI.create(
             name: config.name,
@@ -314,56 +325,56 @@ public final class VirtualScreenController {
         let center = NSWorkspace.shared.notificationCenter
 
         // Wake: reconnect auto-connect screens.
-        observers.append(center.addObserver(
+        observers.append((center, center.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
         ) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self, Settings.reconnectVirtualScreensOnWake else { return }
                 self.reconnectAuto()
             }
-        })
+        }))
 
         // Screen parameters changed (resolution/layout): re-sync (no-op today).
-        observers.append(NotificationCenter.default.addObserver(
+        observers.append((NotificationCenter.default, NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: nil
         ) { [weak self] _ in
             DispatchQueue.main.async {
                 self?.refresh()
             }
-        })
+        }))
 
         // Any instance may have persisted configs (HTTP create/destroy from
         // another caller): re-read them so this instance never shows stale
         // configs. Active screens are per-instance by design; with the app
         // converged on .shared the active set stays consistent too.
-        observers.append(NotificationCenter.default.addObserver(
+        observers.append((NotificationCenter.default, NotificationCenter.default.addObserver(
             forName: .fbdVirtualScreensChanged, object: nil, queue: nil
         ) { [weak self] _ in
             DispatchQueue.main.async {
                 self?.reloadConfigs()
             }
-        })
+        }))
 
         // Session notifications (macOS 14+). Lock-disconnect is best-effort:
         // sessionDidResignActive also fires on logout, but disconnectAll keeps
         // persistence, so the screens simply reconnect on the next session.
         if #available(macOS 14, *) {
-            observers.append(center.addObserver(
+            observers.append((center, center.addObserver(
                 forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: nil
             ) { [weak self] _ in
                 DispatchQueue.main.async {
                     guard let self, Settings.reconnectVirtualScreensOnWake else { return }
                     self.reconnectAuto()
                 }
-            })
-            observers.append(center.addObserver(
+            }))
+            observers.append((center, center.addObserver(
                 forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: nil
             ) { [weak self] _ in
                 DispatchQueue.main.async {
                     guard let self, Settings.disconnectVirtualScreensOnLock else { return }
                     self.disconnectAll()
                 }
-            })
+            }))
         }
     }
 }

@@ -90,7 +90,7 @@ struct SwitchDisplayInputIntent: AppIntent {
     var source: Int
 
     func perform() async throws -> some IntentResult {
-        guard source >= 0, source <= Int(UInt16.max) else {
+        guard source >= 1, source <= Int(UInt16.max) else {
             throw DisplayIntentError.invalidValue(String(localized: "The input source number is out of range."))
         }
         guard let target = await DisplayEntity.liveDisplay(id: display.id) else {
@@ -167,7 +167,7 @@ struct ApplyDisplayImageAdjustmentIntent: AppIntent {
     @Parameter(title: "Gamma", description: "Gamma, 0.2 to 3 (1 leaves it unchanged).", default: 1)
     var gamma: Double
 
-    @Parameter(title: "Temperature", description: "Temperature, 0 to 1 (0.5 leaves it unchanged).", default: 0.5)
+    @Parameter(title: "Temperature", description: "Temperature, 0.5 to 1.5 (1 leaves it unchanged).", default: 1)
     var temperature: Double
 
     func perform() async throws -> some IntentResult {
@@ -185,7 +185,11 @@ struct ApplyDisplayImageAdjustmentIntent: AppIntent {
             temperature: temperature
         )
         let succeeded = await MainActor.run {
-            DisplayController.shared.setScreenFilter(params, on: target)
+            if params.isNeutral {
+                DisplayController.shared.stopScreenFilter(on: target)
+                return true
+            }
+            return DisplayController.shared.setScreenFilter(params, on: target)
         }
         guard succeeded else {
             throw DisplayIntentError.operationFailed(String(localized: "the image adjustment could not be applied."))

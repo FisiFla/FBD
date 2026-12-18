@@ -38,9 +38,7 @@ public struct AppleScriptPrivilegeExecutor: PrivilegedCommandExecuting {
         let source = "do shell script \"\(HiDPIOverrideCommand.appleScriptLiteral(command))\" with administrator privileges"
         return try Self.onMain {
             var errorInfo: NSDictionary?
-            guard let result = NSAppleScript(source: source)?.executeAndReturnError(&errorInfo) else {
-                throw HiDPIOverrideError.privilegeDeclined
-            }
+            let result = NSAppleScript(source: source)?.executeAndReturnError(&errorInfo)
             if let errorInfo {
                 let number = (errorInfo[NSAppleScript.errorNumber] as? Int) ?? 0
                 if number == -128 {
@@ -49,6 +47,9 @@ public struct AppleScriptPrivilegeExecutor: PrivilegedCommandExecuting {
                 }
                 let message = errorInfo[NSAppleScript.errorMessage] as? String ?? "the privileged command failed"
                 throw HiDPIOverrideError.executionFailed(message)
+            }
+            guard let result else {
+                throw HiDPIOverrideError.privilegeDeclined
             }
             return result.stringValue ?? ""
         }
@@ -215,7 +216,11 @@ public final class HiDPIOverrideService {
     public func removeSmoothScaling(for display: Display) -> Result<Void, HiDPIOverrideError> {
         let path = overridePath(for: display)
         guard readFile(path) != nil else { return .success(()) }
-        let command = HiDPIOverrideCommand.remove(path: path)
+        let command = HiDPIOverrideCommand.remove(
+            vendor: display.vendorNumber,
+            product: display.modelNumber,
+            serial: display.serialNumber
+        )
         do {
             _ = try executor.run(command)
         } catch let error as HiDPIOverrideError {

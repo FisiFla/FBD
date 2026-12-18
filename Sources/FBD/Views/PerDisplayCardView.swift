@@ -10,6 +10,7 @@ import SwiftUI
 @MainActor
 struct PerDisplayCardView: View {
     @ObservedObject var display: Display
+    @ObservedObject private var settings = SettingsObserver.shared
 
     /// Confirmation for the soft-disconnect action — shared by the header
     /// button and the options menu; the dialog hangs off the card itself,
@@ -61,9 +62,11 @@ struct PerDisplayCardView: View {
         .onReceive(NotificationCenter.default.publisher(for: .fbdDisplayUpdated)) { note in
             if let id = note.userInfo?["displayID"] as? CGDirectDisplayID, id == display.id {
                 refreshTick += 1
-                ddcRefreshRequest += 1
                 xdrSyncRequest += 1
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fbdDisplaysChanged)) { _ in
+            ddcRefreshRequest += 1
         }
     }
 
@@ -94,7 +97,11 @@ struct PerDisplayCardView: View {
             // Soft-disconnect power button (gated by the connect/disconnect setting).
             if Settings.enableDisconnectOption {
                 Button {
-                    confirmingDisable = true
+                    if display.isOnline {
+                        confirmingDisable = true
+                    } else {
+                        _ = DisconnectController().setEnabled(true, displayID: display.id)
+                    }
                 } label: {
                     Image(systemName: "power")
                         .font(.system(size: 12, weight: .semibold))

@@ -116,7 +116,7 @@ final class AutomationManualControlTests: XCTestCase {
         XCTAssertEqual(
             AutomationCommand.effect(kind: .url, payload: "https://example.com"),
             .run(AutomationInvocation(
-                executable: "/usr/bin/open", arguments: ["https://example.com"], environment: [:]
+                executable: "/usr/bin/open", arguments: ["--", "https://example.com"], environment: [:]
             ))
         )
     }

@@ -165,6 +165,18 @@ final class EdgeCrossingMathTests: XCTestCase {
         XCTAssertTrue(lowerRight.contains(landing!))
     }
 
+    /// Two stacked neighbours on the right where one ALREADY overlaps the
+    /// pointer's y coordinate: macOS crosses into it naturally, so the other
+    /// stacked neighbour must NOT steal the pointer.
+    func testStackedNeighbourDoesNotStealANaturalCrossing() {
+        let here = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let upperRight = CGRect(x: 100, y: 0, width: 100, height: 50)
+        let lowerRight = CGRect(x: 100, y: 50, width: 100, height: 50)
+        XCTAssertNil(EdgeCrossingMath.landing(
+            from: CGPoint(x: 99, y: 25), push: push(1, 0), displays: [here, upperRight, lowerRight]
+        ))
+    }
+
     /// Displays that meet at a corner take the push on either axis, so a diagonal
     /// shove out of the bottom-right corner still lands on the neighbour.
     func testACornerNeighbourTakesThePushOnEitherAxis() {

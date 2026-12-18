@@ -13,6 +13,9 @@ struct ApplicationSettingsPage: View {
     @ObservedObject private var settingsObserver = SettingsObserver.shared
     @State private var nightShift = NightShiftController()
     @State private var trueTone = TrueToneController()
+    @State private var nightShiftStrength: Double = 0
+    @State private var trueToneEnabled = false
+    @State private var darkModeEnabled = false
     private let log = Logger(subsystem: "dev.fisifla.fbd", category: "App")
 
     var body: some View {
@@ -81,11 +84,14 @@ struct ApplicationSettingsPage: View {
                 }
                 SettingsSliderRow(
                     title: "Night Shift strength",
-                    value: nightShift.strength() ?? 0,
+                    value: nightShiftStrength,
                     range: 0...1,
                     format: { "\(Int($0 * 100))%" },
                     caption: nightShift.isAvailable ? nil : "Night Shift is unavailable on this Mac.",
-                    onChange: { _ = nightShift.setStrength($0) }
+                    onChange: {
+                        nightShiftStrength = $0
+                        _ = nightShift.setStrength($0)
+                    }
                 )
                 if trueTone.isAvailable {
                     Toggle("True Tone", isOn: trueToneBinding)
@@ -151,7 +157,15 @@ struct ApplicationSettingsPage: View {
 
             AutomationSettingsView()
         }
-        .onAppear { launchAtLogin = SMAppService.mainApp.status == .enabled }
+        .onAppear {
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+            nightShiftStrength = nightShift.strength() ?? 0
+            trueToneEnabled = trueTone.isEnabled() ?? false
+            darkModeEnabled = DarkModeController().isDark() ?? false
+        }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: DarkModeController.themeChangedNotification)) { _ in
+            darkModeEnabled = DarkModeController().isDark() ?? false
+        }
     }
 
     // MARK: Brightness model
@@ -291,7 +305,7 @@ struct ApplicationSettingsPage: View {
         }
     }
 
-    private func label(for policy: StartupControlValuePolicy) -> String {
+    private func label(for policy: StartupControlValuePolicy) -> LocalizedStringKey {
         switch policy {
         case .assumeLastUsed: return "Assume last used or default values are valid"
         case .writeToDevice: return "Write last used values to the device"
@@ -345,8 +359,14 @@ struct ApplicationSettingsPage: View {
     /// no state of its own, so one per access is free.
     private var darkModeBinding: Binding<Bool> {
         Binding(
-            get: { DarkModeController().isDark() ?? false },
-            set: { _ = DarkModeController().setDark($0) }
+            get: { darkModeEnabled },
+            set: { newValue in
+                if DarkModeController().setDark(newValue) {
+                    darkModeEnabled = newValue
+                } else {
+                    darkModeEnabled = DarkModeController().isDark() ?? darkModeEnabled
+                }
+            }
         )
     }
 
@@ -354,8 +374,14 @@ struct ApplicationSettingsPage: View {
     /// binding rather than the `bool`/`int` helpers above.
     private var trueToneBinding: Binding<Bool> {
         Binding(
-            get: { trueTone.isEnabled() ?? false },
-            set: { _ = trueTone.setEnabled($0) }
+            get: { trueToneEnabled },
+            set: { newValue in
+                if trueTone.setEnabled(newValue) {
+                    trueToneEnabled = newValue
+                } else {
+                    trueToneEnabled = trueTone.isEnabled() ?? trueToneEnabled
+                }
+            }
         )
     }
 

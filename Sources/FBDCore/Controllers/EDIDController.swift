@@ -22,6 +22,10 @@ import AppKit
 /// bus (see betterdisplay-reverse-engineering.md); unsupported on this build
 /// and documented as a future extension.
 public final class EDIDController {
+    /// Shared controller so UI exports and AppCore's quit-time factory restore
+    /// observe the same captured factory EDIDs.
+    public static let shared = EDIDController()
+
     private let log = Logger(subsystem: "dev.fisifla.fbd", category: "EDIDController")
 
     /// True when the AVService path is available (native Apple Silicon).
@@ -38,6 +42,12 @@ public final class EDIDController {
     private var terminationObserver: NSObjectProtocol?
 
     public init() {}
+
+    deinit {
+        if let observer = terminationObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
     // MARK: - Export
 
@@ -84,34 +94,32 @@ public final class EDIDController {
     /// "IODisplayEDID" from its info dictionary.
     private func publicDisplayEDID(for display: Display) -> Data? {
         let services = IOKitSupport.matchingServices(IOServiceMatching("IODisplayConnect"))
+        defer { services.forEach(IOKitSupport.release) }
         for service in services {
             let props = IOKitSupport.properties(of: service)
             if propsMatch(display, props),
                let dict = IODisplayCreateInfoDictionary(service, 0)?.takeRetainedValue() as? [String: Any],
                let edid = dict["IODisplayEDID"] as? Data {
-                IOKitSupport.release(service)
                 return edid
             }
-            IOKitSupport.release(service)
         }
         return nil
     }
 
     private func propsMatch(_ display: Display, _ props: [String: Any]) -> Bool {
+        func uint32(_ keys: [String]) -> UInt32? {
+            for key in keys {
+                if let number = props[key] as? NSNumber { return number.uint32Value }
+            }
+            return nil
+        }
         let vendor = display.vendorNumber
         let model = display.modelNumber
         let serial = display.serialNumber
-        let vendorOK = (props["vendorID"] as? UInt32) == vendor
-            || (props["DisplayVendorID"] as? UInt32) == vendor
-            || (props["IODisplayVendorID"] as? UInt32) == vendor
-        let modelOK = (props["productID"] as? UInt32) == model
-            || (props["DisplayProductID"] as? UInt32) == model
-            || (props["IODisplayProductID"] as? UInt32) == model
+        let vendorOK = uint32(["vendorID", "DisplayVendorID", "IODisplayVendorID"]) == vendor
+        let modelOK = uint32(["productID", "DisplayProductID", "IODisplayProductID"]) == model
         // Serial can be zero on some displays; fall back to vendor+model match.
-        let serialOK = serial == 0
-            || (props["serialNumber"] as? UInt32) == serial
-            || (props["DisplaySerialNumber"] as? UInt32) == serial
-            || (props["IODisplaySerialNumber"] as? UInt32) == serial
+        let serialOK = serial == 0 || uint32(["serialNumber", "DisplaySerialNumber", "IODisplaySerialNumber"]) == serial
         return vendorOK && modelOK && serialOK
     }
 

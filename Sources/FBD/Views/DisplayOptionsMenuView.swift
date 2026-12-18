@@ -94,6 +94,7 @@ struct DisplayOptionsMenuView: View {
 
         // Color Mode (color profiles)
         if !colorProfiles.isEmpty {
+            let currentProfile = colorProfileController.defaultProfile(for: display)
             Menu("Color Mode") {
                 ForEach(colorProfiles) { profile in
                     Button {
@@ -101,7 +102,7 @@ struct DisplayOptionsMenuView: View {
                             refreshTick += 1
                         }
                     } label: {
-                        if colorProfileController.defaultProfile(for: display) == profile.url {
+                        if currentProfile == profile.url {
                             Label(profile.name, systemImage: "checkmark")
                         } else {
                             Text(profile.name)
@@ -218,7 +219,7 @@ struct DisplayOptionsMenuView: View {
             Button("Set as Main Display") {
                 _ = DisplayController.shared.setAsMainDisplay(display)
             }
-            Text("Arrange displays from the Settings per-display tab")
+            Text("Arrange displays in Settings → Displays")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
