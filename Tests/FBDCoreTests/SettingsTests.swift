@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import FBDCore
 

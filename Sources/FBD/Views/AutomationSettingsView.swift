@@ -23,7 +23,7 @@ struct AutomationSettingsView: View {
     @State private var lastRun: AutomationRunRecord?
     /// Rules currently executing via `runAsynchronously` so Play is disabled
     /// while a command is in flight.
-    @State private var runningRuleIDs: Set<String> = []
+    @State private var runningRuleIDs: Set<UUID> = []
 
     @State private var scope = ""                 // "" = any display
     @State private var event = AutomationEvent.displayConnected
