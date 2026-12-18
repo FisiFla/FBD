@@ -6,9 +6,8 @@ import os
 /// The I2C transport surface DDCController depends on. Extracted so the DDC
 /// controller can be tested with a mock transport (no real hardware needed).
 public protocol ExternalControlling: AnyObject {
-    /// The AVService ref for a display (nil when unavailable). Only use the
-    /// returned ref synchronously within a single call.
-    func avService(for display: Display) -> IOAVServiceRef?
+    /// Whether an AVService transport is available for this display.
+    func hasAVService(for display: Display) -> Bool
 
     /// Raw I2C read (DDC address 0x37, EDID address 0x50).
     func readI2C(_ address: UInt8, length: Int, for display: Display) -> Data?
@@ -99,11 +98,9 @@ public final class ExternalController: ExternalControlling {
         return handle
     }
 
-    /// The AVService ref for a display. The returned ref is owned by the
-    /// internal cache; only use it synchronously within a single call (see
-    /// `readI2C`/`writeI2C`, which keep the handle alive for the duration).
-    public func avService(for display: Display) -> IOAVServiceRef? {
-        handle(for: display)?.ref
+    /// Whether an AVService transport is currently resolvable for this display.
+    public func hasAVService(for display: Display) -> Bool {
+        handle(for: display) != nil
     }
 
     /// DDC/CI transfers carry the 0x51 host address as the IOAVService data address (m1ddc);
@@ -116,7 +113,9 @@ public final class ExternalController: ExternalControlling {
     /// Keeps the AVService handle alive for the duration of the transaction.
     public func readI2C(_ address: UInt8, length: Int, for display: Display) -> Data? {
         guard let handle = handle(for: display) else { return nil }
-        return IOAVServiceAPI.readI2C(handle.ref, address: address, offset: Self.dataAddress(for: address), length: length)
+        return withExtendedLifetime(handle) {
+            IOAVServiceAPI.readI2C(handle.ref, address: address, offset: Self.dataAddress(for: address), length: length)
+        }
     }
 
     /// Raw I2C write. Returns false when no AVService is available or the
@@ -124,7 +123,9 @@ public final class ExternalController: ExternalControlling {
     @discardableResult
     public func writeI2C(_ address: UInt8, data: Data, for display: Display) -> Bool {
         guard let handle = handle(for: display) else { return false }
-        return IOAVServiceAPI.writeI2C(handle.ref, address: address, dataAddress: Self.dataAddress(for: address), data: data)
+        return withExtendedLifetime(handle) {
+            IOAVServiceAPI.writeI2C(handle.ref, address: address, dataAddress: Self.dataAddress(for: address), data: data)
+        }
     }
 
     /// Drop all cached services (call after display topology changes).

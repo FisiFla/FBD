@@ -18,57 +18,62 @@
  functions are reached through dlopen/dlsym rather than linked.
  */
 
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <stdbool.h>
 #include <stdint.h>
 
 #include "fbd_private_api.h"
 
-typedef void *(*fbd_iodp_create_fn)(uint32_t service);
+/* Verified against IOKit.framework (macOS 27 arm64):
+   IODPDeviceCreateWithService(CFAllocatorRef allocator, io_service_t service) -> IODPDeviceRef (+1 CF). */
+typedef void *(*fbd_iodp_create_fn)(CFAllocatorRef allocator, uint32_t service);
 typedef int (*fbd_iodp_read_fn)(void *device, uint32_t address, uint8_t *buffer, uint32_t length);
 
-static void *fbd_iodp_handle(void) {
-    static void *handle = NULL;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
-    }
-    return handle;
+typedef struct {
+    fbd_iodp_create_fn create;
+    fbd_iodp_read_fn read;
+} fbd_iodp_syms_t;
+
+static const fbd_iodp_syms_t *fbd_iodp_syms(void) {
+    static dispatch_once_t once;
+    static fbd_iodp_syms_t syms = { NULL, NULL };
+    dispatch_once(&once, ^{
+        void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+        if (handle != NULL) {
+            syms.create = (fbd_iodp_create_fn)dlsym(handle, "IODPDeviceCreateWithService");
+            syms.read = (fbd_iodp_read_fn)dlsym(handle, "IODPDeviceReadDPCD");
+        }
+    });
+    return &syms;
 }
 
 bool FBDIodpAvailable(void) {
-    void *handle = fbd_iodp_handle();
-    if (handle == NULL) {
-        return false;
-    }
-    return dlsym(handle, "IODPDeviceCreateWithService") != NULL
-        && dlsym(handle, "IODPDeviceReadDPCD") != NULL;
+    const fbd_iodp_syms_t *syms = fbd_iodp_syms();
+    return syms->create != NULL && syms->read != NULL;
 }
 
 void *FBDIodpDeviceWithService(uint32_t service) {
-    void *handle = fbd_iodp_handle();
-    if (handle == NULL || service == 0) {
+    const fbd_iodp_syms_t *syms = fbd_iodp_syms();
+    if (syms->create == NULL || service == 0) {
         return NULL;
     }
-    fbd_iodp_create_fn create = (fbd_iodp_create_fn)dlsym(handle, "IODPDeviceCreateWithService");
-    if (create == NULL) {
-        return NULL;
+    return syms->create(kCFAllocatorDefault, service);
+}
+
+void FBDIodpDeviceRelease(void *device) {
+    if (device != NULL) {
+        CFRelease((CFTypeRef)device);
     }
-    return create(service);
 }
 
 int FBDIodpReadDPCD(void *device, uint32_t address, uint8_t *buffer, uint32_t length) {
-    void *handle = fbd_iodp_handle();
-    if (handle == NULL || device == NULL || buffer == NULL || length == 0) {
-        return -1;
-    }
-    fbd_iodp_read_fn read = (fbd_iodp_read_fn)dlsym(handle, "IODPDeviceReadDPCD");
-    if (read == NULL) {
+    const fbd_iodp_syms_t *syms = fbd_iodp_syms();
+    if (syms->read == NULL || device == NULL || buffer == NULL || length == 0) {
         return -1;
     }
     /* The status is the implementation's own and is passed through uninterpreted: -1 means "could
        not call it", 0 means success by the family's convention, anything else is the call's own
        refusal. Guessing a convention here would turn a refusal into a silent empty read. */
-    return read(device, address, buffer, length);
+    return syms->read(device, address, buffer, length);
 }

@@ -9,6 +9,9 @@
  Only the surface actually needed by FBD is declared here. Add per tier.
  */
 
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
@@ -42,7 +45,7 @@ struct CGSDisplayModeDescription {
     int pixelsHigh;
     float resolution;
 };
-/* sizeof(struct CGSDisplayModeDescription) == 212 (0xD4) */
+_Static_assert(sizeof(struct CGSDisplayModeDescription) == 212, "CGSDisplayModeDescription size mismatch");
 
 CGError CGSGetDisplayList(int maxDisplays, CGDirectDisplayID *displays, int *count);
 CGError CGSGetCurrentDisplayMode(CGDirectDisplayID display, int *modeNum);
@@ -65,8 +68,8 @@ int DisplayServicesResetAmbientLight(CGDirectDisplayID display1, CGDirectDisplay
 /* Explicit function-pointer typedef: the CFNotificationCallback import crashes
    the Swift compiler when passed a closure argument on this SDK. */
 typedef void (*FBDDisplayServicesBrightnessChangeCallback)(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo);
-int DisplayServicesRegisterForBrightnessChangeNotifications(CGDirectDisplayID display, CGDirectDisplayID displayObserver, FBDDisplayServicesBrightnessChangeCallback callback);
-int DisplayServicesUnregisterForBrightnessChangeNotifications(CGDirectDisplayID display, CGDirectDisplayID displayObserver);
+int DisplayServicesRegisterForBrightnessChangeNotifications(CGDirectDisplayID display, void *observer, FBDDisplayServicesBrightnessChangeCallback callback);
+int DisplayServicesUnregisterForBrightnessChangeNotifications(CGDirectDisplayID display, void *observer);
 
 #pragma mark - IOAVService — DDC/EDID over I2C (Apple Silicon)
 
@@ -88,60 +91,42 @@ kern_return_t IOAVServiceWriteI2C(IOAVServiceRef service, uint32_t chipAddress, 
 #pragma mark - SkyLight — minimal Tier 1 surface
 
 int SLSMainConnectionID(void);
-CGError SLSSetDisplayRotation(int cid, int displayID, int rotation);
-int SLDisplayRotation(int cid, int displayID);
+/* Verified against SkyLight.framework (macOS 27 arm64): 2 args (displayID, rotation) — no cid.
+   Use public CGDisplayRotation(displayID) to read current rotation in degrees. */
+CGError SLSSetDisplayRotation(CGDirectDisplayID displayID, int rotation);
 CGError SLSDetectDisplays(int cid);
 
 #pragma mark - SkyLight — mode capabilities (Tier 2 → 3)
 
-/* Signatures verified empirically and then SANITY-CHECKED against known hardware:
-   the built-in ProMotion panel reports VRR + ProMotion, the external TV reports
-   neither. The mode argument is an IODisplayModeID (CGDisplayMode
-   .ioDisplayModeID), NOT a CGS mode number — passing the CGS number silently
-   yields 0/false. The queries require a live WindowServer connection: calling
-   them from a process that has none (xctest) crashes, so they must never run on
-   a path the test suite exercises. */
-float SLSGetDisplayModeMinRefreshRate(int displayID, int modeNumber);
-int SLSIsDisplayModeVRR(int displayID, int modeNumber);
-int SLSIsDisplayModeProMotion(int displayID, int modeNumber);
+/* Signatures verified against SkyLight.framework (macOS 27 arm64) and hardware:
+   SLSGetDisplayModeMinRefreshRate takes a 3rd float* out-parameter and returns CGError.
+   The mode argument is an IODisplayModeID (CGDisplayMode.ioDisplayModeID), NOT a CGS
+   mode number — passing the CGS number silently yields 0/false. The queries require a
+   live WindowServer connection; call them on-demand only. */
+CGError SLSGetDisplayModeMinRefreshRate(CGDirectDisplayID displayID, int32_t modeNumber, float *minRefreshRate);
+int SLSIsDisplayModeVRR(CGDirectDisplayID displayID, int32_t modeNumber);
+int SLSIsDisplayModeProMotion(CGDirectDisplayID displayID, int32_t modeNumber);
 
 #pragma mark - SkyLight — display presets + HDR mode (Tier 2, verified on macOS 27)
 
-/* Signatures verified empirically: CopyPresetData(display, index) confirmed by
-   XDR-Enabler; validity/writability/factory-default confirmed by probe on
-   macOS 27 (presets 0–10 valid, 11–15 blank & writable on built-in XDR).
-   NOTE: SLSDisplayGetPresetCount returns status 51 with every candidate
-   signature on macOS 27 — enumeration uses IsPresetValid/CopyPresetData. */
-int SLSDisplayIsPresetValid(int displayID, int presetIndex);
-int SLSDisplayIsPresetWritable(int displayID, int presetIndex);
-int SLSDisplayGetFactoryDefaultPresetIndex(int displayID);
-int SLSDisplayGetActivePresetIndex(int displayID, int *index);
-int SLSDisplaySetActivePresetIndex(int displayID, int presetIndex);
-CFDictionaryRef SLSDisplayCopyPresetData(int displayID, int presetIndex);
-CFDictionaryRef SLSDisplayCopyActivePreset(int displayID);
-void SLSDisplaySetPresetData(int displayID, int presetIndex, CFDictionaryRef data);
-/* 1-arg (Bool return) per probe; SetHDRModeEnabled 2-arg symmetric (untested
-   write — only called with the current state by the controller). */
-int SLSDisplaySupportsHDRMode(int displayID);
-int SLSDisplaySetUnderscan(int displayID, bool enabled);
-int SLSDisplayIsHDRModeEnabled(int displayID);
-int SLSDisplaySetHDRModeEnabled(int displayID, bool enabled);
-
-#pragma mark - IOMobileFramebuffer — built-in panel control (Tier 2, experimental)
-
-/* Entitlement-gated on macOS 27 (IOMobileFramebufferOpen → kIOReturnNotPrivileged);
-   wrappers degrade gracefully. No Close export exists in the framework. */
-typedef struct __IOMobileFramebuffer *IOMobileFramebufferRef;
-typedef int IOMobileFramebufferReturn;
-typedef struct {
-    uint32_t values[771]; /* 257 entries × 3 channels, 16.16 fixed point */
-} IOMobileFramebufferGammaTable;
-
-kern_return_t IOMobileFramebufferOpen(io_service_t service, uint32_t type, uint32_t flags, IOMobileFramebufferRef *fb);
-IOMobileFramebufferReturn IOMobileFramebufferGetColorRemapMode(IOMobileFramebufferRef fb, int *mode);
-IOMobileFramebufferReturn IOMobileFramebufferSetColorRemapMode(IOMobileFramebufferRef fb, int mode);
-IOMobileFramebufferReturn IOMobileFramebufferGetGammaTable(IOMobileFramebufferRef fb, uint32_t *table);
-IOMobileFramebufferReturn IOMobileFramebufferSetGammaTable(IOMobileFramebufferRef fb, const uint32_t *table);
+/* Signatures verified against SkyLight.framework (macOS 27 arm64):
+   CopyPresetData(display, index) confirmed by XDR-Enabler; validity/writability/
+   factory-default confirmed by probe on macOS 27 (presets 0–10 valid, 11–15 blank &
+   writable on built-in XDR). NOTE: SLSDisplayGetPresetCount returns status 51 on
+   macOS 27 — enumeration uses IsPresetValid/CopyPresetData. */
+int SLSDisplayIsPresetValid(CGDirectDisplayID displayID, int presetIndex);
+int SLSDisplayIsPresetWritable(CGDirectDisplayID displayID, int presetIndex);
+int SLSDisplayGetFactoryDefaultPresetIndex(CGDirectDisplayID displayID);
+int SLSDisplayGetActivePresetIndex(CGDirectDisplayID displayID);
+int SLSDisplaySetActivePresetIndex(CGDirectDisplayID displayID, int presetIndex);
+CFDictionaryRef SLSDisplayCopyPresetData(CGDirectDisplayID displayID, int presetIndex);
+CFDictionaryRef SLSDisplayCopyActivePreset(CGDirectDisplayID displayID);
+CGError SLSDisplaySetPresetData(CGDirectDisplayID displayID, int presetIndex, CFDictionaryRef data);
+/* SLSDisplaySetUnderscan takes a 32-bit float underscan value in s0, not a bool. */
+int SLSDisplaySupportsHDRMode(CGDirectDisplayID displayID);
+CGError SLSDisplaySetUnderscan(CGDirectDisplayID displayID, float underscan);
+int SLSDisplayIsHDRModeEnabled(CGDirectDisplayID displayID);
+int SLSDisplaySetHDRModeEnabled(CGDirectDisplayID displayID, bool enabled);
 
 /* Test helper (used by unit tests only): build a CGSDisplayModeDescription. */
 static inline struct CGSDisplayModeDescription fbd_make_test_mode(int modeNumber, int flags, int width, int height, int pixelsWide, int pixelsHigh, int fixPtRefreshRate, const char *encoding) {
@@ -172,7 +157,7 @@ void *FBDVDModeCreate(void *cls, fbd_size_i pixels, fbd_size_i points, float ref
 void *FBDVDSettingsCreate(void *cls, void *native, void *preferred, void *optionalModes, uint64_t rotations, void **err);
 void *FBDVDCreate(void *cls, void *config, void **err);
 uint32_t FBDVDDisplayID(void *vd);
-int FBDVDApplySettings(void *vd, void *settings, void **err);
+bool FBDVDApplySettings(void *vd, void *settings, void **err);
 void FBDVDDestroy(void *vd);
 
 #pragma mark - CoreBrightness — Night Shift & True Tone (private ObjC, fbd_nightshift.c)
@@ -197,8 +182,7 @@ bool FBDNightShiftSetStrength(void *client, float strength, bool commit);
      SLSSetAppearanceThemeLegacy(bool) -> void
      SLSSetAppearanceThemeNotifying(bool on, bool notify) -> void
 
-   SkyLight is not linked by the package: these resolve at runtime and report
-   false when absent, so a Mac without them degrades instead of failing. */
+   Resolved at runtime via dlopen/dlsym so a missing symbol degrades cleanly. */
 
 /* True when the appearance can be read *and* written here. */
 bool FBDAppearanceAvailable(void);
@@ -214,34 +198,19 @@ bool FBDTrueToneIsAvailable(void *client);
 bool FBDTrueToneIsEnabled(void *client);
 bool FBDTrueToneSetEnabled(void *client, bool enabled);
 
-#pragma mark - Legacy CGVirtualDisplay (macOS 13-15, dlsym'd at runtime)
+#pragma mark - Legacy CGVirtualDisplay ObjC shims (CoreGraphics.framework, macOS 13–15)
 
-/* Layouts from the circulated VirtualDisplay.framework header. */
-typedef struct {
-    uint32_t displayID;
-    void *name;              /* CFStringRef */
-    uint32_t serialNum;
-    uint32_t productID;
-    uint32_t vendorID;
-    uint32_t maxPixelsWide;
-    uint32_t maxPixelsHigh;
-    CGSize sizeInMillimeters;
-    CGPoint redPrimary, greenPrimary, bluePrimary, whitePoint;
-} fbd_cgvd_descriptor;
-
-typedef struct {
-    uint32_t hiDPI;
-    uint32_t width;
-    uint32_t height;
-    double refreshRate;
-} fbd_cgvd_settings;
-
-typedef void *(*fbd_cgvd_create_fn)(const void *descriptor);
-typedef void (*fbd_cgvd_destroy_fn)(void *display);
-typedef void *(*fbd_cgvd_create_mode_fn)(void *display, uint32_t width, uint32_t height, double refreshRate);
-typedef void (*fbd_cgvd_set_mode_fn)(void *display, void *mode);
-typedef void (*fbd_cgvd_apply_settings_fn)(void *display, const void *settings);
-typedef void (*fbd_cgvd_release_mode_fn)(void *display, void *mode);
+/* Verified against CoreGraphics.framework ObjC method encodings:
+   CGVirtualDisplayDescriptor, CGVirtualDisplay, CGVirtualDisplayMode,
+   CGVirtualDisplaySettings are Objective-C classes exported by CoreGraphics. */
+void *FBDCGVDDescriptorCreate(void *cls, void *name, uint32_t vendor, uint32_t product, uint32_t serial,
+                              uint32_t maxPixelsWide, uint32_t maxPixelsHigh, CGSize sizeInMillimeters,
+                              CGPoint redPrimary, CGPoint greenPrimary, CGPoint bluePrimary, CGPoint whitePoint);
+void *FBDCGVDCreate(void *cls, void *descriptor);
+uint32_t FBDCGVDDisplayID(void *display);
+void *FBDCGVDModeCreate(void *cls, uint32_t width, uint32_t height, double refreshRate);
+void *FBDCGVDSettingsCreate(void *cls, uint32_t hiDPI, void *modes);
+bool FBDCGVDApplySettings(void *display, void *settings);
 
 #pragma mark - IODP (DisplayPort AUX / DPCD), read-only
 
@@ -257,6 +226,7 @@ typedef void (*fbd_cgvd_release_mode_fn)(void *display, void *mode);
 
 bool FBDIodpAvailable(void);
 void *FBDIodpDeviceWithService(uint32_t service);
+void FBDIodpDeviceRelease(void *device);
 /* Read `length` DPCD bytes at `address` into `buffer`. Returns the implementation's own status —
    0 on success, by the family's convention (`IOAVServiceReadI2C` in this codebase reads it the same
    way) — or -1 when the entry point is missing, so the caller can tell the two apart. */

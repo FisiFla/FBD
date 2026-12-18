@@ -7,7 +7,8 @@ public enum IOKitSupport {
     /// Iterate all services matching an IOServiceMatching dictionary.
     /// Each returned service is a +1 ref owned by the caller — release with
     /// `IOObjectRelease` (see `release`).
-    public static func matchingServices(_ matching: CFDictionary) -> [io_service_t] {
+    public static func matchingServices(_ matching: CFDictionary?) -> [io_service_t] {
+        guard let matching else { return [] }
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else {
             return []
@@ -56,10 +57,8 @@ public enum IOKitSupport {
                 return child
             }
             if let found = firstChild(named: name, of: child, depth: depth + 1) {
-                // Release the intermediate child we kept a +1 ref on during the walk.
-                if found != child {
-                    release(child)
-                }
+                // Always release the intermediate child (+1 ref from IOIteratorNext).
+                release(child)
                 return found
             }
             release(child)

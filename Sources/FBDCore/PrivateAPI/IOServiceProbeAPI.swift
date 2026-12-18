@@ -22,14 +22,17 @@ public enum IOServiceProbeAPI {
         }
         defer { IOObjectRelease(iterator) }
 
+        var probedAny = false
         while true {
             let service = IOIteratorNext(iterator)
             if service == 0 { break }
             defer { IOObjectRelease(service) }
             guard matches(service: service, vendor: vendor, product: product) else { continue }
-            return IOServiceRequestProbe(service, 0) == kIOReturnSuccess
+            if IOServiceRequestProbe(service, 0) == kIOReturnSuccess {
+                probedAny = true
+            }
         }
-        return false
+        return probedAny
     }
 
     /// Whether a display service is the one with this vendor and product.

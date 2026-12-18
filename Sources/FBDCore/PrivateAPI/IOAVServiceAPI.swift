@@ -156,32 +156,68 @@ public enum IOAVServiceAPI {
         return service // +1 ref transfers to the caller
     }
 
+    private static func uint32Property(_ props: [String: Any], keys: [String]) -> UInt32? {
+        for key in keys {
+            if let num = props[key] as? NSNumber {
+                return num.uint32Value
+            }
+        }
+        return nil
+    }
+
+    private static func nestedSerial(_ props: [String: Any]) -> UInt32? {
+        guard let attrs = props["DisplayAttributes"] as? [String: Any],
+              let prod = attrs["ProductAttributes"] as? [String: Any],
+              let serial = prod["SerialNumber"] as? NSNumber else {
+            return nil
+        }
+        return serial.uint32Value
+    }
+
     static func framebufferMatches(_ props: [String: Any], vendor: UInt32, model: UInt32, serial: UInt32) -> Bool {
-        // Apple Silicon framebuffers expose identity only through their EDID UUID.
-        if let uuid = props["EDID UUID"] as? String, edidUUID(uuid, matchesVendor: vendor, model: model) {
+        // Apple Silicon framebuffers expose identity primarily through their EDID UUID.
+        if let uuid = props["EDID UUID"] as? String,
+           edidUUID(uuid, matchesVendor: vendor, model: model, serial: serial) {
+            // If nested DisplayAttributes also report a non-zero serial, require it to agree
+            // so two identical monitors (same vendor/model, different serials) disambiguate.
+            if serial != 0, let propSerial = nestedSerial(props), propSerial != 0, propSerial != serial {
+                return false
+            }
             return true
         }
-        let vendorOK = (props["vendorID"] as? UInt32) == vendor
-            || (props["DisplayVendorID"] as? UInt32) == vendor
-            || (props["IODisplayVendorID"] as? UInt32) == vendor
-        let modelOK = (props["productID"] as? UInt32) == model
-            || (props["DisplayProductID"] as? UInt32) == model
-            || (props["IODisplayProductID"] as? UInt32) == model
+        let vendorOK = uint32Property(props, keys: ["vendorID", "DisplayVendorID", "IODisplayVendorID"]) == vendor
+        let modelOK = uint32Property(props, keys: ["productID", "DisplayProductID", "IODisplayProductID"]) == model
         // Serial can be zero on some displays; fall back to vendor+model match.
-        let serialOK = serial == 0
-            || (props["serialNumber"] as? UInt32) == serial
-            || (props["DisplaySerialNumber"] as? UInt32) == serial
-            || (props["IODisplaySerialNumber"] as? UInt32) == serial
+        let propSerial = uint32Property(props, keys: ["serialNumber", "DisplaySerialNumber", "IODisplaySerialNumber"])
+            ?? nestedSerial(props)
+        let serialOK = serial == 0 || propSerial == serial
         return vendorOK && modelOK && serialOK
     }
 
     /// An `EDID UUID` begins with the EDID manufacturer ID (big-endian, as CG reports it)
-    /// followed by the product code (little-endian, as stored in the EDID).
-    static func edidUUID(_ uuid: String, matchesVendor vendor: UInt32, model: UInt32) -> Bool {
+    /// followed by the product code (little-endian, as stored in the EDID), and optionally
+    /// the 32-bit EDID serial in bytes 4–7 (some displays zero those bytes, e.g. 0000-0000).
+    static func edidUUID(_ uuid: String, matchesVendor vendor: UInt32, model: UInt32, serial: UInt32 = 0) -> Bool {
         let hex = uuid.replacingOccurrences(of: "-", with: "").uppercased()
         guard hex.count >= 8 else { return false }
         let expected = String(format: "%04X%02X%02X", vendor & 0xFFFF, model & 0xFF, (model >> 8) & 0xFF)
-        return hex.hasPrefix(expected)
+        guard hex.hasPrefix(expected) else { return false }
+        if serial != 0, hex.count >= 16 {
+            let start = hex.index(hex.startIndex, offsetBy: 8)
+            let end = hex.index(hex.startIndex, offsetBy: 16)
+            let uuidSerialHex = String(hex[start..<end])
+            if uuidSerialHex != "00000000" {
+                let le = String(
+                    format: "%02X%02X%02X%02X",
+                    serial & 0xFF, (serial >> 8) & 0xFF, (serial >> 16) & 0xFF, (serial >> 24) & 0xFF
+                )
+                let be = String(format: "%08X", serial)
+                if uuidSerialHex != le && uuidSerialHex != be {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     /// Read raw bytes from an I2C chip address (e.g. 0x37 DDC, 0x50 EDID); `offset` is the
@@ -204,6 +240,7 @@ public enum IOAVServiceAPI {
     @discardableResult
     public static func writeI2C(_ service: IOAVServiceRef, address: UInt8, dataAddress: UInt8 = 0, data: Data) -> Bool {
         let count = data.count
+        guard count > 0, count <= 256 else { return false }
         var bytes = [UInt8](data)
         let status = bytes.withUnsafeMutableBytes { raw -> kern_return_t in
             IOAVServiceWriteI2C(service, UInt32(address), UInt32(dataAddress), raw.baseAddress, UInt32(count))
@@ -243,8 +280,9 @@ public enum IOAVServiceAPI {
     }
 
     /// True when the current process runs under Rosetta 2 (DDC is unavailable then).
+    /// Rosetta 2 translates x86_64 binaries on Apple Silicon, so the check runs on x86_64.
     public static var isRunningUnderRosetta: Bool {
-        #if arch(arm64)
+        #if arch(x86_64)
         return ProcessInfo.processInfo.isRosettaTranslated
         #else
         return false

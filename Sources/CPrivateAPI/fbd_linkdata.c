@@ -20,26 +20,21 @@
  different statement from "this feature does not exist".
  */
 
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <stdbool.h>
 
 #include "fbd_private_api.h"
 
-static void *fbd_linkdata_handle(void) {
-    static void *handle = NULL;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
-    }
-    return handle;
-}
-
 bool FBDVideoLinkDataAvailable(void) {
-    void *handle = fbd_linkdata_handle();
-    if (handle == NULL) {
-        return false;
-    }
-    return dlsym(handle, "IOAVVideoInterfaceCreateWithService") != NULL
-        && dlsym(handle, "IOAVVideoInterfaceGetLinkData") != NULL;
+    static dispatch_once_t once;
+    static bool available = false;
+    dispatch_once(&once, ^{
+        void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+        if (handle != NULL) {
+            available = dlsym(handle, "IOAVVideoInterfaceCreateWithService") != NULL
+                && dlsym(handle, "IOAVVideoInterfaceGetLinkData") != NULL;
+        }
+    });
+    return available;
 }
