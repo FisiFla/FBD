@@ -5,6 +5,26 @@ Versioning: semver from 1.0.0 (the first release with an update feed).
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-18
+
+### Fixed
+- **Docked built-in & remembered disconnect recovery on macOS 27 (`DisconnectController`, `DisplayTopology`):**
+  a soft-disconnected display drops out of `CGGetOnlineDisplayList` on macOS 27, which previously
+  prevented `evaluateBuiltInDisplay()` from finding and re-enabling a built-in panel disabled by the
+  docked/auto-disconnect policy, and prevented `DisconnectController.setEnabled(true, displayID:)`
+  from forgetting a remembered disconnect on reconnect. `CoreGraphicsDisplayTopology.builtinDisplayID()`
+  now falls back to `CGSAPI.displayList()`, `DisconnectController` persists `builtInDisabledDisplayID`
+  alongside `builtInDisabledByUs`, and `setEnabled(true, displayID:)` forgets remembered disconnects
+  both before `CGSAPI.setEnabled` and after `SkyLightAPI.detectDisplays()` (with direct CG identity
+  fallback) while marking the reconnected display as known-online.
+
+### Documentation
+- Recorded live hardware verification (2026-12-18, Apple M5 Pro `Mac17,8`, macOS 27.2.1, built-in
+  XDR + two external `DELL S2725QC` monitors) in `README.md` and `docs/PRIVATE_APIS.md`:
+  remembered disconnects, docked built-in policy, ambient brightness sync, `scripts/ddc-smoke.sh`,
+  the `CGVirtualDisplay` ObjC runtime shim (`FBDCGVD*`), XDR preset switching/write-protection, and
+  `SLSSetDisplayRotation` external-monitor refusal.
+
 ## [2.2.0] - 2026-12-18
 
 ### Security
